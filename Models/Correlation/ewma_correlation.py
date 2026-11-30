@@ -10,8 +10,9 @@
 # process its correlation is a bounded martingale that is absorbed at -1 or +1 (ewma_dynamics_test). It is therefore
 # evaluated as a forecast of the correlation realised over [t, t + H) (windows every 21 days after 2 years) :
 # - RMSE, in- and out-of-sample lambda, against the same constant correlations as constant_correlation.py
-# - noise floor : RMSE of the true correlation itself under H0 "constant conditional correlation" (filtered bootstrap
-#   of constant_correlation.py), i.e. the sampling noise of the realised correlation that no forecast can remove ;
+# - noise floor : RMSE between the realised and the true correlation of the window under H0 "the true conditional
+#   correlation is the rolling 1-year correlation" (filtered bootstrap of constant_correlation.py), i.e. the sampling
+#   noise of the realised correlation that no forecast can remove ;
 #   excess RMSE = sqrt(RMSE^2 - floor^2) is the part of the error due to the correlation moving and not forecast
 # - Diebold-Mariano test of equal squared error, EWMA against the expanding-window constant (Newey-West variance)
 # - Mincer-Zarnowitz regression realised = a + b forecast, Wald test of (a, b) = (0, 1) with Newey-West variance
@@ -118,17 +119,18 @@ def ewma_forecasts(X, E, horizons, step=21, min_history=504, grid=GRID, burn_in=
 
 def noise_floor(r, horizons, n_sims=300, step=21, min_history=504, seed=0):
     """ Per horizon, simulated distribution (n_sims,) of the RMSE, pooled over the pairs, between the correlation
-    realised over the same windows as ewma_forecasts and the full-sample correlation of the path, under H0
-    "constant conditional correlation" (cc.simulate_h0) : the sampling noise of the realised correlation. """
+    realised over the same windows as ewma_forecasts and the true correlation of the window, under H0 "the true
+    conditional correlation is the rolling 1-year correlation" (cc.simulate_h0) : the sampling noise of the realised
+    correlation. """
     params, resid, vol = cc.fit_garch(r)
-    X = cc.simulate_h0(params, resid, vol, n_sims, np.random.default_rng(seed))
+    setup = cc.h0_setup(resid, vol)
+    X = cc.simulate_h0(params, resid, vol, n_sims, np.random.default_rng(seed), setup)
     T = X.shape[1]
     sums = cc._Sums(X)
-    full = sums.corr([0], [T])
     out = {}
     for H in horizons:
         s = np.arange(min_history, T - H + 1, step)
-        out[H] = np.sqrt(np.mean((sums.corr(s, s + H) - full) ** 2, axis=(1, 2)))
+        out[H] = np.sqrt(np.mean((sums.corr(s, s + H) - setup["true"].corr(s, s + H)) ** 2, axis=(1, 2)))
     return out
 
 

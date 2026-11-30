@@ -5,22 +5,27 @@
 # - in-sample   : the full-sample correlation (the best a constant can do, with hindsight)
 # - out-of-sample : the correlation of all the returns known before the window starts (expanding window), i.e. the
 #                 constant a pricer could have used
-# The RMSE between the two is not enough by itself : over H days the realised correlation of a pair with a truly
-# constant correlation is still noisy, all the more so as returns have fat tails and volatility clustering. The
-# statistics are therefore compared with their distribution under H0 "constant conditional correlation", simulated by
-# a filtered bootstrap of a CCC-GARCH(1,1) model (GARCH per stock, standardised residual vectors resampled i.i.d. and
-# rescaled by the observed GARCH volatilities, so that the dependence between the stocks does not change over time
-# while the marginals keep their fat tails and their actual volatility history). Tests :
-# - Monte Carlo test on the RMSE (in- and out-of-sample) : p = P_H0(RMSE >= observed RMSE)
-# - Fisher z homogeneity test on non-overlapping windows, asymptotic chi2 p-value (i.i.d. normal returns) and Monte
-#   Carlo p-value
-# - multivariate Engle-Sheppard (2001) test of constant conditional correlation on the GARCH residuals
+# The RMSE between the two is not enough by itself : over H days the realised correlation is a noisy estimate, all
+# the more so as returns have fat tails and volatility clustering. The statistics are therefore compared with their
+# distribution under
+#     H0 : "the true conditional correlation at day t is the rolling 1-year correlation R_t"
+# with R_t the correlation of the GARCH(1,1)-t standardised residuals over the previous 252 days [t - 252, t) (the
+# first 252 days use R_252). H0 is simulated by a filtered bootstrap conditional on the observed paths of the
+# volatilities and of R_t (simulate_h0) : the residuals are whitened with the Cholesky factor of R_t, the whitened
+# vectors are resampled i.i.d. and re-coloured with R_t, then rescaled by the observed GARCH volatilities. The simulated
+# stocks have the fat tails, the volatility history and the correlation path of the real ones. This module provides H0
+# to the other correlation studies (ewma_correlation.noise_floor, rolling_correlation). Statistics and tests :
+# - Monte Carlo test on the RMSE (in-sample, out-of-sample constants) and on the Fisher z homogeneity statistic of
+#   non-overlapping windows, two-sided : observed values too large or too small for H0
+# - noise floor : RMSE, under H0, between the realised correlation of a window and the true correlation of the window
+#   (implied by R_t and the volatilities) ; excess RMSE = sqrt(RMSE^2 - floor^2)
 import numpy as np
 import pandas as pd
 from arch import arch_model
 from scipy import stats
 
 HORIZONS = {"1m": 21, "2m": 42, "3m": 63, "6m": 126, "1y": 252, "2y": 504, "3y": 756, "5y": 1260}
+H0_WINDOW = 252                                                           # H0 : true correlation = rolling 1 year
 # rolling-window constants : correlation of the last L business days before the window starts
 ROLLING = {"1y": 252, "5y": 1260}
 CONSTANTS = ["rmse_oos"] + [f"rmse_roll{k}" for k in ROLLING]           # out-of-sample constants, same windows
@@ -91,7 +96,7 @@ class _Sums:
         return c / np.sqrt(v[..., self.i] * v[..., self.j])
 
 
-def constancy_statistics(X, horizons, step=21, min_history=504, rolling=ROLLING):
+def constancy_statistics(X, horizons, step=21, min_history=504, rolling=ROLLING, true=None):
     """ Statistics of constancy of the correlation for returns X (..., T, N), per horizon H and per pair :
     - rmse_is  : RMSE between the correlation realised over [s, s + H) (s every `step` days) and the full-sample one
     - rmse_oos : same against the correlation over [0, s) (windows starting after `min_history` days)
@@ -99,8 +104,10 @@ def constancy_statistics(X, horizons, step=21, min_history=504, rolling=ROLLING)
                  (while s < L the history is shorter than L and the rolling constant is the expanding one)
     - Q        : Fisher z homogeneity statistic on the floor(T / H) non-overlapping windows ending at the last day,
                  sum_k (H - 3) (z_k - zbar)^2, chi2(K - 1) for i.i.d. normal returns with constant correlation
-    Returns {H: {"rmse_is", "rmse_oos", "rmse_roll<k>", "Q": arrays (..., P), "K": number of non-overlapping
-    windows, "n_windows", "n_windows_oos"}}. """
+    - noise_is, noise_oos (if `true`, a TrueCorrelation of the simulated paths, is given) : RMSE between the realised
+                 correlation and the true correlation of the same windows (all windows / out-of-sample windows)
+    Returns {H: {"rmse_is", "rmse_oos", "rmse_roll<k>", "Q", ["noise_is", "noise_oos"]: arrays (..., P),
+    "K": number of non-overlapping windows, "n_windows", "n_windows_oos"}}. """
     T = X.shape[-2]
     s = _Sums(X)
     rho_full = s.corr([0], [T])                                           # (..., 1, P)
@@ -121,6 +128,10 @@ def constancy_statistics(X, horizons, step=21, min_history=504, rolling=ROLLING)
         for k, L in rolling.items():
             past = s.corr(np.maximum(start[oos] - L, 0), start[oos])
             out[H][f"rmse_roll{k}"] = np.sqrt(np.mean((rw[..., oos, :] - past) ** 2, axis=-2))
+        if true is not None:
+            err = rw - true.corr(start, start + H)
+            out[H]["noise_is"] = np.sqrt(np.mean(err ** 2, axis=-2))
+            out[H]["noise_oos"] = np.sqrt(np.mean(err[..., oos, :] ** 2, axis=-2))
     return out
 
 
@@ -132,7 +143,7 @@ def realised_correlation(r, H):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# H0 : constant conditional correlation (CCC-GARCH filtered bootstrap)
+# H0 : the true conditional correlation is the rolling 1-year correlation (filtered bootstrap)
 # ----------------------------------------------------------------------------------------------------------------------
 
 def fit_garch(r):
@@ -147,15 +158,67 @@ def fit_garch(r):
     return pd.DataFrame(rows).T, pd.DataFrame(resid), pd.DataFrame(vol)
 
 
-def simulate_h0(params, resid, vol, n_sims, rng):
-    """ n_sims paths of returns (in %) under H0 : r*_t = mu + sigma_t z*_t, with sigma_t the observed GARCH
-    volatility of each stock and the vectors z*_t drawn i.i.d. among the observed standardised residual vectors.
-    The dependence between the stocks is the same every day, while the marginals keep their fat tails and their
-    actual volatility history (the test is conditional on it). Simulating the volatility with the GARCH recursion
-    instead would feed the extreme residuals back into the variance and produce explosive paths (daily returns of
-    50 % and more) that make the H0 distribution far too wide. Shape (n_sims, T, N). """
-    z = resid.values[rng.integers(0, len(resid), (n_sims, len(resid)))]
-    return params["mu"].values + vol.values * z
+def h0_correlation_path(E, L=H0_WINDOW):
+    """ True conditional correlation under H0 : R_t (T, N, N), correlation of the residuals E (T, N) over the
+    previous L days [t - L, t) ; for t < L the first full window [0, L). """
+    T, N = E.shape
+    t = np.arange(T)
+    rho = _Sums(E).corr(np.where(t < L, 0, t - L), np.where(t < L, L, t))   # (T, P)
+    i, j = np.triu_indices(N, 1)
+    R = np.zeros((T, N, N)) + np.eye(N)
+    R[:, i, j] = rho
+    R[:, j, i] = rho
+    return R
+
+
+class TrueCorrelation:
+    """ Correlation of the returns over a window [a, b) implied by H0, for the observed volatilities sigma_t and true
+    correlations R_t : sum sigma_i sigma_j R_ij / sqrt(sum sigma_i^2 sum sigma_j^2) over the window (the means are
+    negligible). The same for every simulated path, since both are fixed. """
+
+    def __init__(self, R, vol):
+        vol = np.asarray(vol)
+        self.i, self.j = np.triu_indices(vol.shape[1], 1)
+        self.c2 = _cumsum0(vol ** 2)
+        self.c12 = _cumsum0(vol[:, self.i] * vol[:, self.j] * R[:, self.i, self.j])
+
+    def corr(self, a, b):
+        a, b = np.asarray(a), np.asarray(b)
+        v = self.c2[b] - self.c2[a]
+        return (self.c12[b] - self.c12[a]) / np.sqrt(v[:, self.i] * v[:, self.j])
+
+
+def h0_setup(resid, vol, L=H0_WINDOW):
+    """ Cholesky factors C_t of the true correlations R_t, whitened innovations u_t = C_t^-1 e_t (re-whitened to an
+    identity second moment) and the TrueCorrelation of the windows. """
+    E = np.asarray(resid)
+    R = h0_correlation_path(E, L)
+    C = np.linalg.cholesky(R)
+    u = np.linalg.solve(C, E[..., None])[..., 0]
+    u = u @ np.linalg.inv(np.linalg.cholesky(u.T @ u / len(u))).T
+    return {"C": C, "u": u, "true": TrueCorrelation(R, vol)}
+
+
+def simulate_h0(params, resid, vol, n_sims, rng, setup=None):
+    """ n_sims paths of returns (in %) under H0 : r*_t = mu + sigma_t C_t u*_t, with sigma_t the observed GARCH
+    volatility of each stock, C_t the Cholesky factor of the rolling 1-year correlation R_t and the vectors u*_t drawn
+    i.i.d. among the observed whitened residuals. The true correlation follows the observed rolling path, while the
+    marginals keep their fat tails and their actual volatility history (the test is conditional on both). Simulating
+    the volatility with the GARCH recursion instead would feed the extreme residuals back into the variance and produce
+    explosive paths (daily returns of 50 % and more) that make the H0 distribution far too wide. Shape (n_sims, T, N). """
+    setup = h0_setup(resid, vol) if setup is None else setup
+    T = len(setup["u"])
+    u = setup["u"][rng.integers(0, T, (n_sims, T))]
+    z = np.einsum("tij,stj->sti", setup["C"], u)
+    return params["mu"].values + np.asarray(vol) * z
+
+
+def mc_pvalue(sim, obs):
+    """ Two-sided Monte Carlo p-value of an observed statistic against its simulated distribution (axis 0). """
+    n = len(sim)
+    hi = (1 + np.sum(sim >= obs, axis=0)) / (n + 1)
+    lo = (1 + np.sum(sim <= obs, axis=0)) / (n + 1)
+    return np.minimum(1.0, 2 * np.minimum(hi, lo))
 
 
 def engle_sheppard_test(e, lags=(1, 5, 10)):
@@ -189,22 +252,25 @@ def _aggregate(stat, name):
 
 
 STATS = ["rmse_is"] + CONSTANTS + ["Q"]
+NOISE = {"rmse_is": "noise_is"} | {name: "noise_oos" for name in CONSTANTS}   # noise floor of each RMSE
 
 
 def analyse_basket(r, horizons=HORIZONS, n_sims=1000, step=21, min_history=504, seed=0, chunk=100):
-    """ Observed statistics, their distribution under H0 (n_sims CCC-GARCH bootstrap paths of the same length) and
-    the tests for one basket. Returns a dict with "pairs" (one row per pair and horizon), "basket" (one row per
-    horizon), the GARCH parameters and the Engle-Sheppard test. """
+    """ Observed statistics, their distribution under H0 (n_sims bootstrap paths of the same length, true correlation
+    = rolling 1 year), two-sided Monte Carlo p-values, noise floors and excess RMSE for one basket. Returns a dict with
+    "pairs" (one row per pair and horizon), "basket" (one row per horizon) and the GARCH parameters. """
     Hs = list(horizons.values())
     labels = pair_labels(list(r.columns))
     obs = constancy_statistics(r.values, Hs, step, min_history)
     params, resid, vol = fit_garch(r)
+    setup = h0_setup(resid, vol)
     rng = np.random.default_rng(seed)
-    sims = {H: {k: [] for k in STATS} for H in Hs}
+    names = STATS + ["noise_is", "noise_oos"]
+    sims = {H: {k: [] for k in names} for H in Hs}
     for k in range(0, n_sims, chunk):
-        X = simulate_h0(params, resid, vol, min(chunk, n_sims - k), rng)
-        for H, st in constancy_statistics(X, Hs, step, min_history).items():
-            for name in sims[H]:
+        X = simulate_h0(params, resid, vol, min(chunk, n_sims - k), rng, setup)
+        for H, st in constancy_statistics(X, Hs, step, min_history, true=setup["true"]).items():
+            for name in names:
                 sims[H][name].append(st[name])
     sims = {H: {name: np.concatenate(v) for name, v in d.items()} for H, d in sims.items()}
 
@@ -216,24 +282,22 @@ def analyse_basket(r, horizons=HORIZONS, n_sims=1000, step=21, min_history=504, 
             for name in STATS:
                 row[name] = o[name][p]
                 row[f"{name} H0 median"] = np.median(s[name][:, p])
-                row[f"{name} H0 95%"] = np.quantile(s[name][:, p], 0.95)
-                row[f"{name} p MC"] = (1 + np.sum(s[name][:, p] >= o[name][p])) / (len(s[name]) + 1)
-            row["Q p asymptotic"] = stats.chi2.sf(o["Q"][p], K - 1)
-            row["Q asymptotic size under H0"] = np.mean(stats.chi2.sf(s["Q"][:, p], K - 1) < 0.05)
+                row[f"{name} p MC"] = mc_pvalue(s[name][:, p], o[name][p])
             pair_rows.append(row)
         row = {"horizon": label, "H": H, "K": K, "n_windows": o["n_windows"], "n_windows_oos": o["n_windows_oos"]}
         for name in STATS:
             ob, sb = _aggregate(o[name], name), _aggregate(s[name], name)
             row[name] = ob
             row[f"{name} H0 median"] = np.median(sb)
-            row[f"{name} H0 95%"] = np.quantile(sb, 0.95)
-            row[f"{name} p MC"] = (1 + np.sum(sb >= ob)) / (len(sb) + 1)
+            row[f"{name} H0 5%"], row[f"{name} H0 95%"] = np.quantile(sb, [0.05, 0.95])
+            row[f"{name} p MC"] = mc_pvalue(sb, ob)
             if name != "Q":                                               # part of the RMSE not explained by noise
-                row[f"{name} excess"] = np.sqrt(max(ob ** 2 - np.mean(sb ** 2), 0.0))
+                floor2 = np.mean(_aggregate(s[NOISE[name]], name) ** 2)
+                row[f"{name} floor"] = np.sqrt(floor2)
+                row[f"{name} excess"] = np.sqrt(max(ob ** 2 - floor2, 0.0))
         basket_rows.append(row)
     return {"pairs": pd.DataFrame(pair_rows), "basket": pd.DataFrame(basket_rows), "garch": params,
-            "engle_sheppard": engle_sheppard_test(resid.values), "correlation": r.corr(),
-            "start": r.index[0], "end": r.index[-1], "n_days": len(r)}
+            "correlation": r.corr(), "start": r.index[0], "end": r.index[-1], "n_days": len(r)}
 
 
 def analyse_all(px, baskets=BASKETS, horizons=HORIZONS, n_sims=1000, verbose=True, **kw):
