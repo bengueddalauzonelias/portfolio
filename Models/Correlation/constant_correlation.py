@@ -21,6 +21,9 @@ from arch import arch_model
 from scipy import stats
 
 HORIZONS = {"1m": 21, "2m": 42, "3m": 63, "6m": 126, "1y": 252, "2y": 504, "3y": 756, "5y": 1260}
+# rolling-window constants : correlation of the last L business days before the window starts
+ROLLING = {"1y": 252, "5y": 1260}
+CONSTANTS = ["rmse_oos"] + [f"rmse_roll{k}" for k in ROLLING]           # out-of-sample constants, same windows
 
 BASKETS = {
     # same sector
@@ -88,14 +91,16 @@ class _Sums:
         return c / np.sqrt(v[..., self.i] * v[..., self.j])
 
 
-def constancy_statistics(X, horizons, step=21, min_history=504):
+def constancy_statistics(X, horizons, step=21, min_history=504, rolling=ROLLING):
     """ Statistics of constancy of the correlation for returns X (..., T, N), per horizon H and per pair :
     - rmse_is  : RMSE between the correlation realised over [s, s + H) (s every `step` days) and the full-sample one
     - rmse_oos : same against the correlation over [0, s) (windows starting after `min_history` days)
+    - rmse_roll<k> : same windows, against the correlation of the last L = rolling[k] days [max(0, s - L), s)
+                 (while s < L the history is shorter than L and the rolling constant is the expanding one)
     - Q        : Fisher z homogeneity statistic on the floor(T / H) non-overlapping windows ending at the last day,
                  sum_k (H - 3) (z_k - zbar)^2, chi2(K - 1) for i.i.d. normal returns with constant correlation
-    Returns {H: {"rmse_is", "rmse_oos", "Q": arrays (..., P), "K": number of non-overlapping windows,
-    "n_windows", "n_windows_oos"}}. """
+    Returns {H: {"rmse_is", "rmse_oos", "rmse_roll<k>", "Q": arrays (..., P), "K": number of non-overlapping
+    windows, "n_windows", "n_windows_oos"}}. """
     T = X.shape[-2]
     s = _Sums(X)
     rho_full = s.corr([0], [T])                                           # (..., 1, P)
@@ -113,6 +118,9 @@ def constancy_statistics(X, horizons, step=21, min_history=504):
         Q = (H - 3) * np.sum((z - z.mean(axis=-2, keepdims=True)) ** 2, axis=-2)
         out[H] = {"rmse_is": rmse_is, "rmse_oos": rmse_oos, "Q": Q, "K": K, "n_windows": len(start),
                   "n_windows_oos": int(oos.sum())}
+        for k, L in rolling.items():
+            past = s.corr(np.maximum(start[oos] - L, 0), start[oos])
+            out[H][f"rmse_roll{k}"] = np.sqrt(np.mean((rw[..., oos, :] - past) ** 2, axis=-2))
     return out
 
 
@@ -180,6 +188,9 @@ def _aggregate(stat, name):
     return np.sum(stat, axis=-1) if name == "Q" else np.sqrt(np.mean(stat ** 2, axis=-1))
 
 
+STATS = ["rmse_is"] + CONSTANTS + ["Q"]
+
+
 def analyse_basket(r, horizons=HORIZONS, n_sims=1000, step=21, min_history=504, seed=0, chunk=100):
     """ Observed statistics, their distribution under H0 (n_sims CCC-GARCH bootstrap paths of the same length) and
     the tests for one basket. Returns a dict with "pairs" (one row per pair and horizon), "basket" (one row per
@@ -189,7 +200,7 @@ def analyse_basket(r, horizons=HORIZONS, n_sims=1000, step=21, min_history=504, 
     obs = constancy_statistics(r.values, Hs, step, min_history)
     params, resid, vol = fit_garch(r)
     rng = np.random.default_rng(seed)
-    sims = {H: {k: [] for k in ("rmse_is", "rmse_oos", "Q")} for H in Hs}
+    sims = {H: {k: [] for k in STATS} for H in Hs}
     for k in range(0, n_sims, chunk):
         X = simulate_h0(params, resid, vol, min(chunk, n_sims - k), rng)
         for H, st in constancy_statistics(X, Hs, step, min_history).items():
@@ -202,7 +213,7 @@ def analyse_basket(r, horizons=HORIZONS, n_sims=1000, step=21, min_history=504, 
         o, s, K = obs[H], sims[H], obs[H]["K"]
         for p, pair in enumerate(labels):
             row = {"horizon": label, "H": H, "pair": pair, "K": K}
-            for name in ("rmse_is", "rmse_oos", "Q"):
+            for name in STATS:
                 row[name] = o[name][p]
                 row[f"{name} H0 median"] = np.median(s[name][:, p])
                 row[f"{name} H0 95%"] = np.quantile(s[name][:, p], 0.95)
@@ -211,7 +222,7 @@ def analyse_basket(r, horizons=HORIZONS, n_sims=1000, step=21, min_history=504, 
             row["Q asymptotic size under H0"] = np.mean(stats.chi2.sf(s["Q"][:, p], K - 1) < 0.05)
             pair_rows.append(row)
         row = {"horizon": label, "H": H, "K": K, "n_windows": o["n_windows"], "n_windows_oos": o["n_windows_oos"]}
-        for name in ("rmse_is", "rmse_oos", "Q"):
+        for name in STATS:
             ob, sb = _aggregate(o[name], name), _aggregate(s[name], name)
             row[name] = ob
             row[f"{name} H0 median"] = np.median(sb)
