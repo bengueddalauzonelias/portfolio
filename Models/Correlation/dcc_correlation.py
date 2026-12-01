@@ -11,8 +11,11 @@
 # - ADCC-GJR, t copula        : same with a Student-t copula (nu estimated jointly with the ADCC parameters)
 # Scalar (A)DCC : Q_t = (1 - a - b) Qbar - g Nbar + a z_{t-1} z_{t-1}' + g n_{t-1} n_{t-1}' + b Q_{t-1}, R_t = corr(Q_t),
 # with n = min(z, 0), Qbar = E[z z'], Nbar = E[n n'] (correlation targeting) ; DCC is g = 0.
+# Targets : qbar_window=None -> Qbar, Nbar are the means over the estimation sample (the whole history in-sample) ;
+# qbar_window=L -> rolling targets Qbar_t, Nbar_t = means of z z', n n' over the previous L days [t - L, t) (no look-ahead ;
+# expanding while fewer than L days are available, the first BURN_IN days use the mean over [0, BURN_IN)).
 # Forecast of the correlation over [t, t + H) (Engle-Sheppard 2001) :
-#     E_t[R_{t+h}] = Rbar + phi^(h-1) (R_t - Rbar),  phi = a + b + g / 2,  Rbar = corr(Qbar),
+#     E_t[R_{t+h}] = Rbar + phi^(h-1) (R_t - Rbar),  phi = a + b + g / 2,  Rbar = corr(Qbar) (corr(Qbar_t) if rolling),
 # averaged over h = 1..H : Rbar + w(H) (R_t - Rbar), w(H) = (1 - phi^H) / (H (1 - phi)).
 # In-sample : every parameter estimated on the whole history. Out-of-sample : marginals, empirical distributions and
 # (A)DCC re-estimated every year on the past only, the filter running on until the next re-estimation.
@@ -39,6 +42,7 @@ MODELS = {
     "ADCC-GJR, t copula": {"vol": "gjr", "asym": True, "copula": "t"},
 }
 REFIT = 252                                                                # out-of-sample re-estimation, in days
+BURN_IN = ew.BURN_IN                                                       # first days of the rolling targets
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -109,16 +113,43 @@ def targets(Z):
     return (Z[..., a] * Z[..., b]).mean(axis=-2), (Nn[..., a] * Nn[..., b]).mean(axis=-2)
 
 
+def target_path(Z, window, burn_in=BURN_IN):
+    """ Rolling targets Qbar_t, Nbar_t (..., T + 1, K) : means of z z' and n n' over [max(0, t - window), t), the target
+    used by Q_t (built on z up to t - 1) ; for t < burn_in the mean over [0, burn_in). """
+    a, b, _, _ = ew._entries(Z.shape[-1])
+    Nn = np.minimum(Z, 0)
+    T = Z.shape[-2]
+    t = np.arange(T + 1)
+    lo = np.where(t < burn_in, 0, np.maximum(t - window, 0))
+    hi = np.where(t < burn_in, burn_in, t)
+    out = []
+    for prods in (Z[..., a] * Z[..., b], Nn[..., a] * Nn[..., b]):
+        c = cc._cumsum0(prods)
+        out.append((c[..., hi, :] - c[..., lo, :]) / (hi - lo)[:, None])
+    return out[0], out[1]
+
+
+def fit_targets(Z, fit):
+    """ Targets of a fitted model for the shocks Z : the constants of the fit, or the rolling targets. """
+    if fit.get("window") is None:
+        return fit["Qbar"], fit["Nbar"]
+    return target_path(Z, fit["window"])
+
+
 def adcc_path(Z, a, g, b, Qbar, Nbar):
-    """ Off-diagonal correlations rho_t (..., T + 1, P) of the (A)DCC filter, Q_0 = Qbar ; rho_t uses z up to t - 1
-    (the last row is the forecast after the last day). Qbar, Nbar : vectors of entries (see targets). """
+    """ Off-diagonal correlations rho_t (..., T + 1, P) of the (A)DCC filter, Q_0 = Qbar_0 ; rho_t uses z up to t - 1
+    (the last row is the forecast after the last day). Qbar, Nbar : vectors of entries (see targets), constant (K,) or
+    rolling (..., T + 1, K) (see target_path). """
     N = Z.shape[-1]
     ia, ib, i, j = ew._entries(N)
     Nn = np.minimum(Z, 0)
     shape = Z.shape[:-2] + (Z.shape[-2] + 1, len(ia))
+    Qbar = np.broadcast_to(Qbar, shape)
+    Nbar = np.broadcast_to(Nbar, shape)
     u = np.empty(shape)
-    u[..., 0, :] = Qbar
-    u[..., 1:, :] = (1 - a - b) * Qbar - g * Nbar + a * Z[..., ia] * Z[..., ib] + g * Nn[..., ia] * Nn[..., ib]
+    u[..., 0, :] = Qbar[..., 0, :]
+    u[..., 1:, :] = ((1 - a - b) * Qbar[..., 1:, :] - g * Nbar[..., 1:, :] + a * Z[..., ia] * Z[..., ib]
+                     + g * Nn[..., ia] * Nn[..., ib])
     Q = lfilter([1.0], [1.0, -b], u, axis=-2)
     return Q[..., N:] / np.sqrt(Q[..., i] * Q[..., j])
 
@@ -131,6 +162,24 @@ def _stationary(a, g, b, Qbar, Nbar, N):
     w, v = np.linalg.eigh(Qm)
     S = (v / np.sqrt(w)) @ v.T
     return a + b + g * np.linalg.eigvalsh(S @ Nm @ S).max() < 1
+
+
+def _stationary_path(a, g, b, Qp, Np, N, step=21):
+    """ ADCC stationarity condition with rolling targets, checked every `step` days after the burn-in. """
+    if g == 0:
+        return a + b < 1
+    Qm = np.stack([_matrix(q, N) for q in Qp[BURN_IN::step]])
+    Nm = np.stack([_matrix(n, N) for n in Np[BURN_IN::step]])
+    w, v = np.linalg.eigh(Qm)
+    S = (v / np.sqrt(w)[:, None, :]) @ np.swapaxes(v, -1, -2)
+    return a + b + g * np.linalg.eigvalsh(S @ Nm @ S)[:, -1].max() < 1
+
+
+def _pd_floor(M, eps=1e-6):
+    """ Symmetric matrices (..., N, N) with their eigenvalues floored at eps * mean eigenvalue. """
+    w, v = np.linalg.eigh(M)
+    w = np.maximum(w, eps * w.mean(axis=-1, keepdims=True))
+    return (v * w[..., None, :]) @ np.swapaxes(v, -1, -2)
 
 
 def _matrix(entries, N):
@@ -156,10 +205,12 @@ def gaussian_logdensity(Z, rho):
     return -0.5 * (np.log(det) + q - (Z ** 2).sum(axis=-1))
 
 
-def fit_adcc(E, asym=False, copula=None, n_obs=None, x0=None):
+def fit_adcc(E, asym=False, copula=None, n_obs=None, x0=None, window=None):
     """ (A)DCC on the residuals E[:n_obs] : Gaussian (quasi-)likelihood on the residuals (copula=None) or copula
-    likelihood on the empirical PIT (copula="gaussian" or "t", nu estimated jointly). Returns a dict of parameters
-    (a, g, b, nu, phi, Qbar, Nbar), the log-likelihood and the number of observations. """
+    likelihood on the empirical PIT (copula="gaussian" or "t", nu estimated jointly). Targets : sample means
+    (window=None) or rolling means over `window` days (see target_path) ; the ADCC stationarity condition is checked
+    with the sample means and, for rolling targets, along the rolling path. Returns a dict of parameters (a, g, b, nu, phi, Qbar, Nbar = sample means, window), the
+    log-likelihood and the number of observations. """
     n_obs = len(E) if n_obs is None else n_obs
     N = E.shape[1]
     U = pit(E, n_obs) if copula else None
@@ -179,7 +230,10 @@ def fit_adcc(E, asym=False, copula=None, n_obs=None, x0=None):
         Qbar, Nbar = targets(Z)
         if asym and not _stationary(a, g, b, Qbar, Nbar, N):
             return 1e10
-        rho = adcc_path(Z, a, g, b, Qbar, Nbar)[:-1]
+        targets_t = (Qbar, Nbar) if window is None else target_path(Z, window)
+        if asym and window is not None and not _stationary_path(a, g, b, *targets_t, N):
+            return 1e10
+        rho = adcc_path(Z, a, g, b, *targets_t)[:-1]
         ll = t_copula_logdensity(X, rho, nu) if copula == "t" else gaussian_logdensity(Z, rho)
         return -float(np.sum(ll)) if np.all(np.isfinite(ll)) else 1e10
 
@@ -191,8 +245,8 @@ def fit_adcc(E, asym=False, copula=None, n_obs=None, x0=None):
     nu = float(p[-1]) if copula == "t" else None
     Z, _ = shocks(nu)
     Qbar, Nbar = targets(Z)
-    return {"a": a, "g": g, "b": b, "nu": nu, "phi": a + b + g / 2, "Qbar": Qbar, "Nbar": Nbar, "x": p,
-            "loglik": -res.fun, "n_obs": n_obs}
+    return {"a": a, "g": g, "b": b, "nu": nu, "phi": a + b + g / 2, "Qbar": Qbar, "Nbar": Nbar, "window": window,
+            "x": p, "loglik": -res.fun, "n_obs": n_obs}
 
 
 def model_shocks(E, fit, copula, n_ref):
@@ -202,12 +256,13 @@ def model_shocks(E, fit, copula, n_ref):
     return copula_shocks(pit(E, n_ref), copula, fit["nu"])[0]
 
 
-def forecast_correlation(rho_s, fit, H):
-    """ Average forecast correlation over [s, s + H) given R_s (rows of rho_s) : Rbar + w(H) (R_s - Rbar). """
+def forecast_correlation(rho_s, fit, H, Qbar=None):
+    """ Average forecast correlation over [s, s + H) given R_s (rows of rho_s) : Rbar + w(H) (R_s - Rbar), with
+    Rbar = corr(Qbar) ; Qbar : the constant target of the fit (default) or the rolling targets at s (rows). """
     N = int(round((1 + np.sqrt(1 + 8 * rho_s.shape[-1])) / 2))
     _, _, i, j = ew._entries(N)
-    Qbar = fit["Qbar"]
-    rbar = Qbar[N:] / np.sqrt(Qbar[i] * Qbar[j])
+    Qbar = fit["Qbar"] if Qbar is None else Qbar
+    rbar = Qbar[..., N:] / np.sqrt(Qbar[..., i] * Qbar[..., j])
     phi = min(fit["phi"], 0.999999)
     w = (1 - phi ** H) / (H * (1 - phi))
     return rbar + w * (rho_s - rbar)
@@ -217,8 +272,9 @@ def forecast_correlation(rho_s, fit, H):
 # Forecasts of one model on one basket
 # ----------------------------------------------------------------------------------------------------------------------
 
-def model_forecasts(r, spec, horizons, step=21, min_history=504, refit=REFIT):
-    """ In- and out-of-sample forecasts of one model at the window starts s = min_history, + step, ... :
+def model_forecasts(r, spec, horizons, step=21, min_history=504, refit=REFIT, qbar_window=None):
+    """ In- and out-of-sample forecasts of one model at the window starts s = min_history, + step, ... (targets :
+    see fit_adcc) :
     {"is": {H: (K, P)}, "oos": {H: (K, P)}, "fit": in-sample fit, "marginals": in-sample marginal parameters and
     log-likelihoods, "oos_params": parameters at each re-estimation date}. """
     T = len(r)
@@ -226,26 +282,30 @@ def model_forecasts(r, spec, horizons, step=21, min_history=504, refit=REFIT):
     copula = spec["copula"]
     # in-sample
     mp, E, _, mll = fit_marginals(r, spec["vol"])
-    fit = fit_adcc(E, spec["asym"], copula)
-    rho = adcc_path(model_shocks(E, fit, copula, T), fit["a"], fit["g"], fit["b"], fit["Qbar"], fit["Nbar"])
+    fit = fit_adcc(E, spec["asym"], copula, window=qbar_window)
+    Z = model_shocks(E, fit, copula, T)
+    Qp, Np = fit_targets(Z, fit)
+    rho = adcc_path(Z, fit["a"], fit["g"], fit["b"], Qp, Np)
     out = {"is": {}, "oos": {}, "fit": fit, "marginals": mp, "marginal_loglik": mll, "residuals": E}
     for H in horizons:
         s = starts[starts + H <= T]
-        out["is"][H] = forecast_correlation(rho[s], fit, H)
+        out["is"][H] = forecast_correlation(rho[s], fit, H, None if qbar_window is None else Qp[s])
     # out-of-sample : re-estimation every `refit` days, forecasts at the starts until the next one
     rho_oos, fits, x0 = {}, [], None
     for tau in range(min_history, T, refit):
         _, E_t, _, _ = fit_marginals(r, spec["vol"], last_obs=tau)
-        f = fit_adcc(E_t, spec["asym"], copula, n_obs=tau, x0=x0)
+        f = fit_adcc(E_t, spec["asym"], copula, n_obs=tau, x0=x0, window=qbar_window)
         x0 = f["x"]
-        rho_t = adcc_path(model_shocks(E_t, f, copula, tau), f["a"], f["g"], f["b"], f["Qbar"], f["Nbar"])
+        Z_t = model_shocks(E_t, f, copula, tau)
+        Qp_t, Np_t = fit_targets(Z_t, f)
+        rho_t = adcc_path(Z_t, f["a"], f["g"], f["b"], Qp_t, Np_t)
         block = starts[(starts >= tau) & (starts < tau + refit)]
         for s in block:
-            rho_oos[s] = (rho_t[s], f)
+            rho_oos[s] = (rho_t[s], f, None if qbar_window is None else Qp_t[s])
         fits.append({"date": r.index[tau], "a": f["a"], "g": f["g"], "b": f["b"], "nu": f["nu"], "phi": f["phi"]})
     for H in horizons:
         s = starts[starts + H <= T]
-        out["oos"][H] = np.array([forecast_correlation(rho_oos[k][0], rho_oos[k][1], H) for k in s])
+        out["oos"][H] = np.array([forecast_correlation(rho_oos[k][0], rho_oos[k][1], H, rho_oos[k][2]) for k in s])
     out["oos_params"] = pd.DataFrame(fits).set_index("date")
     return out
 
@@ -259,13 +319,18 @@ def simulate_model(fit, spec, E, sigma, mu, n_sims, rng):
     R_t from the (A)DCC recursion of the simulated shocks ; w_t = whitened observed innovations resampled i.i.d.
     (copula=None), N(0, I) (Gaussian copula) or multivariate t (t copula), the copula shocks being mapped to the
     empirical distribution of the residuals. Returns are mu + sigma_t e_t with the observed conditional volatilities.
-    Returns (returns, rho) with rho (n_sims, T, P) the true conditional correlations. """
+    With rolling targets (fit["window"]) Qbar_t, Nbar_t are the means over the previous `window` simulated shocks
+    (the first BURN_IN days use the targets of the observed shocks). Returns (returns, rho, Qbar) with rho
+    (n_sims, T, P) the true conditional correlations and Qbar (n_sims, T, K) the targets (None if constant). """
     T, N = E.shape
     ia, ib, i, j = ew._entries(N)
     copula, a, g, b = spec["copula"], fit["a"], fit["g"], fit["b"]
     Qbar, Nbar = fit["Qbar"], fit["Nbar"]
+    window = fit.get("window")
+    Z_obs = model_shocks(E, fit, copula, T)
+    Qp_obs, Np_obs = fit_targets(Z_obs, fit)
     if copula is None:                                                     # whitened innovations
-        rho_obs = adcc_path(E, a, g, b, Qbar, Nbar)[:-1]
+        rho_obs = adcc_path(E, a, g, b, Qp_obs, Np_obs)[:-1]
         L = np.linalg.cholesky(ew.correlation_matrix(rho_obs, N))
         u = np.linalg.solve(L, E[:, :, None])[..., 0]
         u = u @ np.linalg.inv(np.linalg.cholesky(np.cov(u.T, bias=True))).T
@@ -275,6 +340,10 @@ def simulate_model(fit, spec, E, sigma, mu, n_sims, rng):
         if copula == "t":
             W = W / np.sqrt(rng.chisquare(fit["nu"], (n_sims, T, 1)) / fit["nu"])
     Qm, Nm = _matrix(Qbar, N), _matrix(Nbar, N)
+    if window is not None:                                                 # targets of the first BURN_IN days
+        Qm, Nm = _matrix(Qp_obs[0], N), _matrix(Np_obs[0], N)
+        Zs, Qp_sim = np.empty((n_sims, T, N)), np.empty((n_sims, T, len(ia)))
+        Sq, Sn = np.zeros((n_sims, N, N)), np.zeros((n_sims, N, N))   # rolling sums of z z', n n'
     const = (1 - a - b) * Qm - g * Nm
     Q = np.broadcast_to(Qm, (n_sims, N, N)).copy()
     X, rho = np.empty((n_sims, T, N)), np.empty((n_sims, T, len(i)))
@@ -286,13 +355,29 @@ def simulate_model(fit, spec, E, sigma, mu, n_sims, rng):
         X[:, t] = x
         z = x * np.sqrt((fit["nu"] - 2) / fit["nu"]) if copula == "t" else x
         n = np.minimum(z, 0)
+        if window is not None:
+            Qp_sim[:, t] = Qm[..., ia, ib]                                 # target used by Q_t
+            Zs[:, t] = z
+            Sq += z[:, :, None] * z[:, None, :]
+            Sn += n[:, :, None] * n[:, None, :]
+            if t >= window:
+                zo = Zs[:, t - window]
+                no = np.minimum(zo, 0)
+                Sq -= zo[:, :, None] * zo[:, None, :]
+                Sn -= no[:, :, None] * no[:, None, :]
+            if t + 1 >= BURN_IN:                                           # target of Q_{t+1} : days [t+1-window, t+1)
+                m = min(t + 1, window)
+                Qm, Nm = Sq / m, Sn / m
+            const = (1 - a - b) * Qm - g * Nm
+            if g > 0:                                                      # keep the intercept positive definite
+                const = _pd_floor(const)
         Q = const + a * z[:, :, None] * z[:, None, :] + g * n[:, :, None] * n[:, None, :] + b * Q
     if copula is None:
         e = X
     else:
         U = stats.norm.cdf(X) if copula == "gaussian" else stats.t.cdf(X, fit["nu"])
         e = np.stack([np.quantile(E[:, k], U[..., k]) for k in range(N)], axis=-1)
-    return mu + sigma * e, rho
+    return mu + sigma * e, rho, (Qp_sim if window is not None else None)
 
 
 def mc_test(r, spec, fc, horizons, n_sims=200, step=21, min_history=504, seed=0):
@@ -303,17 +388,21 @@ def mc_test(r, spec, fc, horizons, n_sims=200, step=21, min_history=504, seed=0)
     T = len(r)
     fit = fc["fit"]
     mp, E, sigma, _ = fit_marginals(r, spec["vol"])
-    X, rho = simulate_model(fit, spec, E, sigma, mp["mu"].values, n_sims, np.random.default_rng(seed))
+    X, rho, Qp_sim = simulate_model(fit, spec, E, sigma, mp["mu"].values, n_sims, np.random.default_rng(seed))
     sums_o, sums_s = cc._Sums(100 * r.values), cc._Sums(X)
     starts = np.arange(min_history, T, step)
-    rho_obs = adcc_path(model_shocks(E, fit, spec["copula"], T), fit["a"], fit["g"], fit["b"], fit["Qbar"], fit["Nbar"])
+    Z_obs = model_shocks(E, fit, spec["copula"], T)
+    Qp_obs, Np_obs = fit_targets(Z_obs, fit)
+    rho_obs = adcc_path(Z_obs, fit["a"], fit["g"], fit["b"], Qp_obs, Np_obs)
+    rolling = fit.get("window") is not None
     rows = []
     for label, H in horizons.items():
         s = starts[starts + H <= T]
         a = T - H * np.arange((T - min_history) // H, 0, -1)
         stat = {}
-        for name, sums, rh in [("obs", sums_o, rho_obs), ("sim", sums_s, rho)]:
-            fs, fa = forecast_correlation(rh[..., s, :], fit, H), forecast_correlation(rh[..., a, :], fit, H)
+        for name, sums, rh, qb in [("obs", sums_o, rho_obs, Qp_obs), ("sim", sums_s, rho, Qp_sim)]:
+            fs = forecast_correlation(rh[..., s, :], fit, H, qb[..., s, :] if rolling else None)
+            fa = forecast_correlation(rh[..., a, :], fit, H, qb[..., a, :] if rolling else None)
             rmse = np.sqrt(np.mean((sums.corr(s, s + H) - fs) ** 2, axis=(-2, -1)))
             zr = np.arctanh(np.clip(sums.corr(a, a + H), -0.999999, 0.999999))
             zf = np.arctanh(np.clip(fa, -0.999999, 0.999999))
@@ -336,15 +425,17 @@ def _p_two_sided(sim, obs):
 # One basket
 # ----------------------------------------------------------------------------------------------------------------------
 
-def analyse_basket(r, models=MODELS, horizons=HORIZONS, step=21, min_history=504, n_sims=200, n_floor=300, seed=0):
+def analyse_basket(r, models=MODELS, horizons=HORIZONS, step=21, min_history=504, n_sims=200, n_floor=300, seed=0,
+                   qbar_window=None):
     """ For one basket : forecasts of every model, of the EWMA and of the constants on the same windows ; RMSE, noise
     floor, excess RMSE, Diebold-Mariano (against the constant and against the previous model of the list),
-    Mincer-Zarnowitz ; likelihood ratio tests between nested models ; Monte Carlo test of each fitted model. """
+    Mincer-Zarnowitz ; likelihood ratio tests between nested models ; Monte Carlo test of each fitted model.
+    qbar_window : None (targets = means over the estimation sample) or rolling window of the targets, in days. """
     Hs = list(horizons.values())
     X = 100 * r.values
     bench = ew.ewma_forecasts(X, cc.fit_garch(r)[1].values, Hs, step, min_history)
     floor = ew.noise_floor(r, Hs, n_floor, step, min_history, seed)
-    fcs = {name: model_forecasts(r, spec, Hs, step, min_history) for name, spec in models.items()}
+    fcs = {name: model_forecasts(r, spec, Hs, step, min_history, qbar_window=qbar_window) for name, spec in models.items()}
     names = list(models)
 
     rows = []
