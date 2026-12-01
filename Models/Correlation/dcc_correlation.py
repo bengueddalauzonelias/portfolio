@@ -13,7 +13,9 @@
 # with n = min(z, 0), Qbar = E[z z'], Nbar = E[n n'] (correlation targeting) ; DCC is g = 0.
 # Targets : qbar_window=None -> Qbar, Nbar are the means over the estimation sample (the whole history in-sample) ;
 # qbar_window=L -> rolling targets Qbar_t, Nbar_t = means of z z', n n' over the previous L days [t - L, t) (no look-ahead ;
-# expanding while fewer than L days are available, the first BURN_IN days use the mean over [0, BURN_IN)).
+# expanding while fewer than L days are available, the first BURN_IN days use the mean over [0, BURN_IN)) ;
+# qbar_window=("ewma", h) -> exponentially weighted means of z z', n n' over all the past days u < t, weights
+# lambda^(t - 1 - u) normalised to 1, lambda = 2^(-1/h) (half-life h days ; the first BURN_IN days as above).
 # Forecast of the correlation over [t, t + H) (Engle-Sheppard 2001) :
 #     E_t[R_{t+h}] = Rbar + phi^(h-1) (R_t - Rbar),  phi = a + b + g / 2,  Rbar = corr(Qbar) (corr(Qbar_t) if rolling),
 # averaged over h = 1..H : Rbar + w(H) (R_t - Rbar), w(H) = (1 - phi^H) / (H (1 - phi)).
@@ -113,19 +115,45 @@ def targets(Z):
     return (Z[..., a] * Z[..., b]).mean(axis=-2), (Nn[..., a] * Nn[..., b]).mean(axis=-2)
 
 
+def ewma_lambda(window):
+    """ Decay of exponentially weighted targets window = ("ewma", half-life in days), None for a flat window. """
+    return 0.5 ** (1 / window[1]) if isinstance(window, tuple) else None
+
+
+def target_label(window):
+    """ Short name of the targets : "fixed", "rolling <L>d" or "EWMA hl <h>d". """
+    if window is None:
+        return "fixed"
+    return f"EWMA hl {window[1]}d" if isinstance(window, tuple) else f"rolling {window}d"
+
+
 def target_path(Z, window, burn_in=BURN_IN):
-    """ Rolling targets Qbar_t, Nbar_t (..., T + 1, K) : means of z z' and n n' over [max(0, t - window), t), the target
-    used by Q_t (built on z up to t - 1) ; for t < burn_in the mean over [0, burn_in). """
+    """ Moving targets Qbar_t, Nbar_t (..., T + 1, K), the targets used by Q_t (built on z up to t - 1) :
+    window = L : means of z z' and n n' over [max(0, t - L), t) ;
+    window = ("ewma", h) : means over [0, t) with weights lambda^(t - 1 - u) normalised to 1, lambda = 2^(-1/h) ;
+    for t < burn_in the mean over [0, burn_in). """
     a, b, _, _ = ew._entries(Z.shape[-1])
     Nn = np.minimum(Z, 0)
     T = Z.shape[-2]
     t = np.arange(T + 1)
-    lo = np.where(t < burn_in, 0, np.maximum(t - window, 0))
-    hi = np.where(t < burn_in, burn_in, t)
+    lam = ewma_lambda(window)
+    early = t < burn_in
     out = []
     for prods in (Z[..., a] * Z[..., b], Nn[..., a] * Nn[..., b]):
         c = cc._cumsum0(prods)
-        out.append((c[..., hi, :] - c[..., lo, :]) / (hi - lo)[:, None])
+        burn = c[..., burn_in, :] / burn_in
+        if lam is None:
+            lo = np.where(early, 0, np.maximum(t - window, 0))
+            hi = np.where(early, burn_in, t)
+            out.append((c[..., hi, :] - c[..., lo, :]) / (hi - lo)[:, None])
+            continue
+        S = np.zeros(prods.shape[:-2] + (T + 1, prods.shape[-1]))       # S_t = lam S_{t-1} + p_{t-1}
+        S[..., 1:, :] = lfilter([1.0], [1.0, -lam], prods, axis=-2)
+        W = (1 - lam ** t) / (1 - lam)
+        W[0] = 1.0
+        m = S / W[:, None]
+        m[..., early, :] = burn[..., None, :]
+        out.append(m)
     return out[0], out[1]
 
 
@@ -208,7 +236,7 @@ def gaussian_logdensity(Z, rho):
 def fit_adcc(E, asym=False, copula=None, n_obs=None, x0=None, window=None):
     """ (A)DCC on the residuals E[:n_obs] : Gaussian (quasi-)likelihood on the residuals (copula=None) or copula
     likelihood on the empirical PIT (copula="gaussian" or "t", nu estimated jointly). Targets : sample means
-    (window=None) or rolling means over `window` days (see target_path) ; the ADCC stationarity condition is checked
+    (window=None) or moving means, flat over `window` days or exponentially weighted (see target_path) ; the ADCC stationarity condition is checked
     with the sample means and, for rolling targets, along the rolling path. Returns a dict of parameters (a, g, b, nu, phi, Qbar, Nbar = sample means, window), the
     log-likelihood and the number of observations. """
     n_obs = len(E) if n_obs is None else n_obs
@@ -319,7 +347,8 @@ def simulate_model(fit, spec, E, sigma, mu, n_sims, rng):
     R_t from the (A)DCC recursion of the simulated shocks ; w_t = whitened observed innovations resampled i.i.d.
     (copula=None), N(0, I) (Gaussian copula) or multivariate t (t copula), the copula shocks being mapped to the
     empirical distribution of the residuals. Returns are mu + sigma_t e_t with the observed conditional volatilities.
-    With rolling targets (fit["window"]) Qbar_t, Nbar_t are the means over the previous `window` simulated shocks
+    With moving targets (fit["window"]) Qbar_t, Nbar_t are the flat or exponentially weighted means of the previous
+    simulated shocks
     (the first BURN_IN days use the targets of the observed shocks). Returns (returns, rho, Qbar) with rho
     (n_sims, T, P) the true conditional correlations and Qbar (n_sims, T, K) the targets (None if constant). """
     T, N = E.shape
@@ -327,6 +356,7 @@ def simulate_model(fit, spec, E, sigma, mu, n_sims, rng):
     copula, a, g, b = spec["copula"], fit["a"], fit["g"], fit["b"]
     Qbar, Nbar = fit["Qbar"], fit["Nbar"]
     window = fit.get("window")
+    lam = ewma_lambda(window)
     Z_obs = model_shocks(E, fit, copula, T)
     Qp_obs, Np_obs = fit_targets(Z_obs, fit)
     if copula is None:                                                     # whitened innovations
@@ -343,7 +373,8 @@ def simulate_model(fit, spec, E, sigma, mu, n_sims, rng):
     if window is not None:                                                 # targets of the first BURN_IN days
         Qm, Nm = _matrix(Qp_obs[0], N), _matrix(Np_obs[0], N)
         Zs, Qp_sim = np.empty((n_sims, T, N)), np.empty((n_sims, T, len(ia)))
-        Sq, Sn = np.zeros((n_sims, N, N)), np.zeros((n_sims, N, N))   # rolling sums of z z', n n'
+        Sq, Sn = np.zeros((n_sims, N, N)), np.zeros((n_sims, N, N))   # (weighted) rolling sums of z z', n n'
+        Wsum = 0.0                                                         # sum of the weights (EWMA)
     const = (1 - a - b) * Qm - g * Nm
     Q = np.broadcast_to(Qm, (n_sims, N, N)).copy()
     X, rho = np.empty((n_sims, T, N)), np.empty((n_sims, T, len(i)))
@@ -357,16 +388,20 @@ def simulate_model(fit, spec, E, sigma, mu, n_sims, rng):
         n = np.minimum(z, 0)
         if window is not None:
             Qp_sim[:, t] = Qm[..., ia, ib]                                 # target used by Q_t
+            if lam is not None:                                            # EWMA : decay, then add day t
+                Sq *= lam
+                Sn *= lam
+                Wsum = lam * Wsum + 1.0
             Zs[:, t] = z
             Sq += z[:, :, None] * z[:, None, :]
             Sn += n[:, :, None] * n[:, None, :]
-            if t >= window:
+            if lam is None and t >= window:
                 zo = Zs[:, t - window]
                 no = np.minimum(zo, 0)
                 Sq -= zo[:, :, None] * zo[:, None, :]
                 Sn -= no[:, :, None] * no[:, None, :]
-            if t + 1 >= BURN_IN:                                           # target of Q_{t+1} : days [t+1-window, t+1)
-                m = min(t + 1, window)
+            if t + 1 >= BURN_IN:                                           # target of Q_{t+1}, days up to t
+                m = Wsum if lam is not None else min(t + 1, window)
                 Qm, Nm = Sq / m, Sn / m
             const = (1 - a - b) * Qm - g * Nm
             if g > 0:                                                      # keep the intercept positive definite
@@ -430,7 +465,10 @@ def analyse_basket(r, models=MODELS, horizons=HORIZONS, step=21, min_history=504
     """ For one basket : forecasts of every model, of the EWMA and of the constants on the same windows ; RMSE, noise
     floor, excess RMSE, Diebold-Mariano (against the constant and against the previous model of the list),
     Mincer-Zarnowitz ; likelihood ratio tests between nested models ; Monte Carlo test of each fitted model.
-    qbar_window : None (targets = means over the estimation sample) or rolling window of the targets, in days. """
+    qbar_window : None (targets = means over the estimation sample), rolling window of the targets in days, or
+    ("ewma", half-life in days) for exponentially weighted targets (see target_path).
+    Also returns the out-of-sample forecasts and realised correlations per horizon ("forecasts", rows = window starts
+    "starts"), to compare variants window by window. """
     Hs = list(horizons.values())
     X = 100 * r.values
     bench = ew.ewma_forecasts(X, cc.fit_garch(r)[1].values, Hs, step, min_history)
@@ -438,13 +476,14 @@ def analyse_basket(r, models=MODELS, horizons=HORIZONS, step=21, min_history=504
     fcs = {name: model_forecasts(r, spec, Hs, step, min_history, qbar_window=qbar_window) for name, spec in models.items()}
     names = list(models)
 
-    rows = []
+    rows, saved = [], {}
     for label, H in horizons.items():
         lags = int(np.ceil(H / step)) - 1
         real = bench[H]["realised"]
         fl2 = np.mean(floor[H] ** 2)
         forecasts = {"constant": bench[H]["const_oos"], "EWMA": bench[H]["ewma_oos"]}
         forecasts.update({n: fcs[n]["oos"][H] for n in names})
+        saved[label] = {"realised": real, **forecasts}
         forecasts_is = {n: fcs[n]["is"][H] for n in names}
         for k, (name, f) in enumerate(forecasts.items()):
             err = f - real
@@ -481,7 +520,8 @@ def analyse_basket(r, models=MODELS, horizons=HORIZONS, step=21, min_history=504
     mc = pd.concat({n: mc_test(r, models[n], fcs[n], horizons, n_sims, step, min_history, seed) for n in names},
                    names=["model"]).reset_index(level=0)
     return {"table": pd.DataFrame(rows), "lr": lr, "params": params, "gjr": gjr, "mc": mc,
-            "oos_params": {n: fcs[n]["oos_params"] for n in names}}
+            "oos_params": {n: fcs[n]["oos_params"] for n in names},
+            "forecasts": saved, "starts": r.index[np.arange(min_history, len(r), step)]}
 
 
 def analyse_named(args):

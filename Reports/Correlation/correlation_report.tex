@@ -1,0 +1,2624 @@
+\documentclass[11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{dsfont}
+\usepackage{float}
+\usepackage[hidelinks]{hyperref}
+\usepackage[htt]{hyphenat}
+\usepackage{amsthm}
+\setlength{\emergencystretch}{3em}
+
+% Environnements réservés au modèle à niveau de long terme mobile (section~\ref{subsec:cible_mobile})
+\theoremstyle{definition}
+\newtheorem{definition}{Définition}
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\addto\captionsfrench{\renewcommand{\proofname}{Preuve}}
+
+\title{Rapport Corrélation}
+\author{Elias Benguedda}
+\date{Novembre 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Le pricing des produits structurés multi-sous-jacents, en particulier les autocalls
+sur paniers Worst-of et Best-of, dépend fortement de la corrélation entre les actions
+du panier. Ces paniers étant souvent exotiques et traités de gré à gré, aucune
+corrélation implicite n'est observable : le desk utilise aujourd'hui une corrélation
+historique calculée sur une fenêtre glissante dont la profondeur est fixée de manière
+arbitraire. Ce papier propose un cadre plus clair et défendable pour estimer cette
+corrélation à partir des seuls cours de clôture.
+
+Nous testons d'abord l'hypothèse d'une corrélation constante (test d'homogénéité de
+Fisher, test d'Engle--Sheppard, test de Monte Carlo par bootstrap filtré des résidus
+GARCH), puis nous comparons aux corrélations historiques (fenêtre croissante et
+fenêtres glissantes de 1, 2 et 5 ans) plusieurs modèles dynamiques : EWMA, DCC, ADCC
+et ADCC sur copule gaussienne ou de Student. Nous proposons enfin une variante de ces
+modèles dont le niveau de long terme n'est plus la moyenne de tout le passé mais une
+moyenne mobile, sur une fenêtre de 3 ans ou à poids exponentiellement décroissants. Les
+prévisions sont évaluées hors échantillon sur 20 paniers de deux et trois actions
+d'Euronext Paris (de 184 à 243 dates de prévision par panier), à des horizons de 1 mois
+à 5 ans, par la RMSE, un plancher de bruit simulé et les tests de Diebold--Mariano et de
+Mincer--Zarnowitz.
+
+La corrélation n'est pas constante, mais sa variabilité est pour l'essentiel compatible
+avec celle de la corrélation glissante sur un an. Avec un niveau de long terme égal à la
+moyenne de tout le passé, aucun modèle ne bat significativement la constante historique
+au-delà d'un an (RMSE médiane de $0{,}137$ à 5 ans pour le meilleur, contre $0{,}142$).
+Le niveau de long terme est le paramètre déterminant : le remplacer par une moyenne
+exponentielle de demi-vie un an réduit la RMSE des cinq modèles de 3 à 4\,\% à 1 mois,
+de 14 à 16\,\% à 1 an et de 18 à 20\,\% à 5 ans. Le meilleur modèle, l'ADCC sur copule
+gaussienne à niveau exponentiel, a la RMSE médiane la plus faible à tous les horizons
+($0{,}221$ à 1 mois, $0{,}129$ à 1 an, $0{,}108$ à 5 ans, contre $0{,}247$, $0{,}151$ et
+$0{,}142$ pour la constante). Il est significativement meilleur que la constante pour
+14 à 15 paniers sur 20 jusqu'à 6 mois et pour 10 à 1 an, et n'est jamais
+significativement moins bon. Au-delà de 2 ans, son gain provient presque entièrement du
+niveau de long terme : il n'est pas significativement différent de la corrélation
+historique des 3 dernières années. L'erreur hors bruit d'échantillonnage reste
+d'environ $0{,}10$ à $0{,}11$ et doit être couverte par une marge de prudence.
+\end{abstract}
+
+\clearpage
+\tableofcontents
+\clearpage
+
+
+\section{Introduction}
+\label{sec:introduction}
+
+\subsection*{Contexte et enjeux}
+
+Les produits structurés sur actions vendus aux clients du desk reposent de plus en
+plus sur des paniers de plusieurs sous-jacents. Le cas le plus courant est l'autocall
+\emph{Worst-of}, dont les coupons, le rappel anticipé et la protection du capital
+dépendent de la pire performance du panier. Le couple rendement--risque de ces produits
+est directement lié à la dépendance entre les actions du panier. Plus la corrélation
+est faible, plus les performances se dispersent et plus la probabilité qu'au moins un
+titre franchisse la barrière de protection est élevée. Le put \emph{down-and-in}
+Worst-of implicitement vendu par le client prend alors de la valeur, ce qui permet
+d'offrir un coupon plus élevé. À l'inverse, un call Worst-of s'apprécie quand la
+corrélation augmente. La corrélation n'est donc pas un paramètre secondaire :
+c'est un facteur de risque de premier ordre, dont le signe de la sensibilité dépend
+du produit et dont une mauvaise estimation se traduit directement en erreur de prix.
+
+\subsection*{Problématique}
+
+Pour la volatilité, le marché fournit une information implicite au travers des
+options listées. Ce n'est en général pas le cas pour la corrélation. Les paniers
+traités par le desk sont souvent exotiques (combinaisons de titres de secteurs ou de
+places différentes) et négociés de gré à gré. Il n'existe donc pas d'instrument liquide
+dont on pourrait extraire une corrélation implicite. Le pricing doit alors s'appuyer
+sur une estimation historique, sous la probabilité réelle, qui doit ensuite être
+transposée en un paramètre de pricing.
+
+L'implémentation actuelle utilise une corrélation de Pearson calculée sur une fenêtre
+glissante, dont la profondeur (généralement entre 1 et 5 ans) est choisie au cas par
+cas, parfois en réponse aux contreparties. Cette approche présente trois limites :
+\begin{itemize}
+  \item le choix de la fenêtre est arbitraire et n'est pas relié à la maturité du
+        produit, alors que la corrélation pertinente pour un produit de maturité $T$
+        est la corrélation moyenne attendue sur sa durée de vie ;
+  \item toutes les observations de la fenêtre ont le même poids, si bien qu'un choc
+        ancien pèse autant qu'un choc récent puis disparaît brutalement de l'estimation
+        lorsqu'il sort de la fenêtre ;
+  \item l'estimation ne fournit aucune mesure de son incertitude, alors que celle-ci
+        est nécessaire pour justifier une marge de prudence.
+\end{itemize}
+
+\subsection*{Faits stylisés}
+
+La littérature empirique et nos propres observations
+(figure~\ref{fig:correl_realisee}) font ressortir plusieurs propriétés de la
+corrélation entre actions, que tout modèle de pricing devrait respecter :
+\begin{itemize}
+  \item \textbf{elle varie dans le temps} : la corrélation annuelle de LVMH/Hermès
+        passe de $0{,}10$ en 2014 à $0{,}85$ en 2022, ce qui remet en cause
+        l'hypothèse d'une corrélation constante ;
+  \item \textbf{elle revient à la moyenne} : après un choc, la corrélation tend à
+        revenir vers un niveau de long terme, ce qui justifie d'utiliser des niveaux
+        différents selon l'horizon. Ce niveau peut lui-même se déplacer durablement :
+        changement de régime de LVMH/Hermès vers 2015, et baisse continue de
+        Total/Air Liquide, dont la corrélation des 3 dernières années passe d'environ
+        $0{,}7$ en 2012--2013 à $0{,}15$ en 2026 (figure~\ref{fig:cible_niveau}) ;
+  \item \textbf{elle est asymétrique} : elle augmente davantage après des baisses
+        conjointes qu'après des hausses de même ampleur (Longin et Solnik, 2001 ;
+        Ang et Chen, 2002), ce qui est précisément le scénario défavorable pour un
+        Worst-of. Sur nos paniers, cet effet est significatif pour 16 paniers sur 20
+        (section~\ref{subsec:adcc}) ;
+  \item \textbf{elle dépend de la mesure} : pour des titres cotés sur des places
+        aux horaires de clôture différents, la non-synchronisation des prix biaise
+        à la baisse la corrélation mesurée sur des rendements quotidiens (effet Epps).
+        Ce biais est absent pour les titres cotés sur une même place
+        (section~\ref{sec:data}).
+\end{itemize}
+
+\subsection*{Objectifs et démarche}
+
+L'objectif de ce papier est de construire un cadre clair, testé et défendable pour
+estimer la corrélation de pricing des paniers actions à partir des seuls cours de
+clôture. Concrètement, nous cherchons à répondre à trois questions :
+\begin{enumerate}
+  \item La corrélation peut-elle raisonnablement être supposée constante ?
+  \item Quel modèle prévoit le mieux la corrélation réalisée, et à quel horizon ?
+  \item Comment passer d'une prévision historique à un paramètre de pricing par
+        maturité, assorti d'une mesure d'incertitude ?
+\end{enumerate}
+
+Pour y répondre, nous testons d'abord l'hypothèse de corrélation constante, puis nous
+comparons aux corrélations historiques actuellement utilisées (fenêtre croissante et
+fenêtres glissantes) des modèles de complexité croissante : la moyenne mobile
+exponentielle (EWMA), le modèle de corrélation conditionnelle dynamique (DCC), sa
+version asymétrique (ADCC) et ses variantes sur copules. Les résultats montrant que
+l'erreur à long terme vient du niveau vers lequel ces modèles reviennent, nous
+introduisons une variante à niveau de long terme mobile, que nous formalisons et
+évaluons selon le même protocole. Les prévisions sont
+confrontées hors échantillon aux corrélations effectivement réalisées sur 20 paniers
+de deux et trois actions, à des horizons allant de 1 mois à 5 ans. La significativité
+des écarts est évaluée par des tests statistiques (Monte Carlo, Diebold--Mariano,
+Mincer--Zarnowitz) et non par la seule comparaison des erreurs.
+
+\subsection*{Organisation du document}
+
+La section~\ref{sec:contexte} décrit les produits concernés et l'implémentation
+actuelle de la corrélation. La section~\ref{sec:data} présente les données, leurs
+propriétés et la question de la synchronisation des cours. La
+section~\ref{sec:protocole} décrit le protocole d'évaluation commun à tous les modèles.
+La section~\ref{sec:modeles} développe les modèles étudiés, leur calibration et leurs
+résultats, de la corrélation constante jusqu'aux copules, puis le modèle à niveau de
+long terme mobile (section~\ref{subsec:cible_mobile}), seul objet de ce document
+présenté sous forme de définitions et de propositions. La section~\ref{sec:synthese}
+résume nos recommandations pour le pricing et les prochaines étapes.
+
+\clearpage
+
+
+\section{Contexte}
+\label{sec:contexte}
+
+\subsection{Description des produits}
+\label{subsec:produits}
+
+On considère un panier de $N$ actions de prix $S_1(t),\dots,S_N(t)$. Les payoffs
+des produits multi-sous-jacents ne portent pas sur les niveaux des actions, qui ne
+sont pas comparables entre eux, mais sur leurs performances depuis la date de
+constatation initiale :
+\begin{equation}
+  P_i(t) = \frac{S_i(t)}{S_i(0)}, \qquad i = 1,\dots,N.
+\end{equation}
+On note respectivement la pire et la meilleure performance du panier :
+\begin{equation}
+  W(t) = \min_{1 \le i \le N} P_i(t), \qquad B(t) = \max_{1 \le i \le N} P_i(t).
+\end{equation}
+
+\paragraph{Options Worst-of et Best-of.}
+Une option \emph{Worst-of} (WO) porte sur la pire performance du panier, une option
+\emph{Best-of} (BO) sur la meilleure. Pour un strike $K$ exprimé en pourcentage du
+niveau initial, les payoffs des calls s'écrivent :
+\begin{align}
+  \text{Payoff}_{\text{WO}}^{\text{call}} &= \max\big[0,\; W(T) - K\big], \\
+  \text{Payoff}_{\text{BO}}^{\text{call}} &= \max\big[0,\; B(T) - K\big],
+\end{align}
+et ceux des puts :
+\begin{align}
+  \text{Payoff}_{\text{WO}}^{\text{put}} &= \max\big[0,\; K - W(T)\big], \\
+  \text{Payoff}_{\text{BO}}^{\text{put}} &= \max\big[0,\; K - B(T)\big].
+\end{align}
+
+\paragraph{Autocall Worst-of.}
+Le produit le plus courant sur ces paniers est l'autocall Worst-of. On fixe des dates
+d'observation $t_1 < \dots < t_n = T$, une barrière de rappel $B_{\text{ac}}$, un
+coupon $c$ par période et une barrière de protection $B_{\text{p}}$ (par exemple
+$60\,\%$). Le fonctionnement est le suivant :
+\begin{itemize}
+  \item à chaque date $t_k$, si $W(t_k) \ge B_{\text{ac}}$, le produit est rappelé
+        par anticipation et l'investisseur reçoit $100\,\% + k\,c$ ;
+  \item si le produit n'a jamais été rappelé, à maturité l'investisseur reçoit
+        $100\,\%$ si $W(T) \ge B_{\text{p}}$, et $W(T)$ sinon, c'est-à-dire qu'il
+        subit intégralement la perte de la pire action.
+\end{itemize}
+Le produit se décompose ainsi en une obligation zéro-coupon, une série d'options
+digitales conditionnelles sur $W$ (coupons et rappel) et un \emph{put down-and-in
+Worst-of} vendu par l'investisseur, qui finance le coupon. Toutes ces composantes
+dépendent de la loi jointe des $P_i$, et donc de la corrélation entre les actions.
+
+\subsection{Sensibilité à la corrélation}
+\label{subsec:sensibilite}
+
+L'intuition est la suivante : plus la corrélation est faible, plus les performances
+des actions se dispersent, ce qui tire $W$ vers le bas et $B$ vers le haut. Le
+signe de la sensibilité dépend donc du produit :
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcc}
+  \hline
+  Produit & Effet d'une hausse de $\rho$ & Signe de $\partial V / \partial \rho$ \\
+  \hline
+  Call Worst-of & $W$ moins dispersé vers le bas & $> 0$ \\
+  Put Worst-of  & moins de scénarios où une action chute seule & $< 0$ \\
+  Call Best-of  & $B$ moins dispersé vers le haut & $< 0$ \\
+  Put Best-of   & plus de scénarios où toutes les actions baissent & $> 0$ \\
+  \hline
+\end{tabular}
+\caption{Signe de la sensibilité à la corrélation des options sur panier.}
+\label{tab:sensibilite}
+\end{table}
+
+Pour un autocall Worst-of, le put \emph{down-and-in} est en général la composante
+dominante : une corrélation plus faible augmente sa valeur et permet de verser un
+coupon plus élevé. Une corrélation surestimée conduit donc à sous-évaluer le risque
+porté par le put.
+
+Un cas simple permet de le vérifier. Pour deux rendements gaussiens centrés réduits
+$X$ et $Y$ de corrélation $\rho$, la probabilité qu'au moins l'un des deux passe
+sous un seuil $b$ vaut :
+\begin{equation}
+  \mathbb{P}\big(\min(X,Y) < b\big) = 2\,\Phi(b) - \Phi_2(b, b; \rho),
+\end{equation}
+où $\Phi_2$ est la fonction de répartition de la loi normale bivariée. Comme
+$\Phi_2(b,b;\rho)$ est croissante en $\rho$, la probabilité de franchir la barrière
+diminue quand la corrélation augmente. Elle varie de $2\Phi(b) - \Phi(b)^2$ pour
+$\rho = 0$ jusqu'à $\Phi(b)$ pour $\rho = 1$, où le panier se comporte comme une seule
+action.
+
+Deux points compliquent cette lecture et motivent la suite du document :
+\begin{itemize}
+  \item la corrélation pertinente pour un produit de maturité $T$ n'est pas la
+        corrélation actuelle mais la corrélation moyenne attendue sur toute la
+        durée de vie du produit ;
+  \item le put \emph{down-and-in} est surtout exposé à la dépendance dans les
+        scénarios de baisse, c'est-à-dire précisément là où la corrélation
+        empirique est la plus élevée. Une corrélation moyenne unique ne rend pas
+        compte de cet effet.
+\end{itemize}
+
+\subsection{Implémentation actuelle}
+\label{subsec:implementation}
+
+La corrélation est actuellement définie dans
+\texttt{DEFINITION.UNIVERSALCORRELATION}. Elle est calculée par Numerix comme une
+corrélation de Pearson sur une fenêtre glissante, dont la profondeur est précisée au
+moment du pricing et se situe généralement entre 1 et 5 ans. Elle fournit une
+corrélation par paire d'actions, constante sur toute la durée de vie du produit.
+
+Cette implémentation présente plusieurs limites :
+\begin{itemize}
+  \item \textbf{fenêtre arbitraire} : la profondeur d'historique est choisie au cas
+        par cas, parfois en réponse aux contreparties, sans critère objectif. Deux
+        fenêtres différentes peuvent donner des corrélations très éloignées
+        (figure~\ref{fig:correl_realisee}) ;
+  \item \textbf{pas de lien avec la maturité} : la même corrélation est utilisée quel
+        que soit l'horizon du produit, sans tenir compte du retour de la corrélation
+        vers son niveau de long terme ;
+  \item \textbf{effet fantôme} : chaque observation de la fenêtre a le même poids, si
+        bien qu'un choc ancien pèse autant qu'un choc récent puis disparaît
+        brutalement de l'estimation à sa sortie de la fenêtre ;
+  \item \textbf{pas de mesure d'incertitude} : l'estimation est ponctuelle, ce qui ne
+        permet pas de justifier une marge de prudence sur la corrélation.
+\end{itemize}
+
+Ces limites empêchent de pricer correctement certains produits et rendent difficile
+la justification des niveaux retenus. L'objet des sections suivantes est de
+construire un cadre de modélisation clair et défendable, en prenant les corrélations
+historiques comme point de référence.
+
+\clearpage
+
+\section{Données}
+\label{sec:data}
+
+\subsection{Source et univers}
+
+Nous utilisons uniquement les cours de clôture quotidiens. Les données sont les clôtures
+ajustées (dividendes et opérations sur titres) de 23 grandes capitalisations cotées
+sur Euronext Paris, du 3 janvier 2005 au 27 novembre 2026, issues de Yahoo Finance
+via la bibliothèque \texttt{yfinance} (script \texttt{download\_universe.py}). Ces
+données étant gratuites mais non officielles et susceptibles d'être révisées, elles
+sont figées dans un fichier (\texttt{Universe\_Daily\_AdjClose.csv}) afin que tous les
+résultats de ce document soient reproductibles.
+
+Les rendements utilisés sont les log-rendements quotidiens
+\begin{equation}
+  r_{i,t} = \ln \frac{S_i(t)}{S_i(t-1)},
+\end{equation}
+calculés, pour chaque panier, sur les seuls jours où toutes les actions du panier
+cotent. Chaque panier dispose ainsi d'environ 5\,600 jours de rendements (5\,279 pour
+Schneider/Legrand, dont l'historique commence en avril 2006).
+
+\subsection{Paniers étudiés}
+
+Nous considérons 20 paniers : 13 de deux actions et 7 de trois actions, afin de
+tester les modèles non seulement en bivarié mais aussi en multivarié. 13 paniers
+regroupent des actions d'un même secteur et 7 des actions de secteurs différents
+(tableau~\ref{tab:paniers}). Leur corrélation sur tout l'historique va de $0{,}35$
+(Sanofi/BNP) à $0{,}83$ (BNP/SocGen).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{ll}
+  \hline
+  Même secteur & Secteurs différents \\
+  \hline
+  LVMH / Hermès                      & LVMH / Total \\
+  LVMH / Kering                      & Sanofi / BNP \\
+  LVMH / Hermès / Kering             & L'Oréal / Airbus \\
+  BNP / SocGen                       & Orange / Sanofi \\
+  BNP / SocGen / Crédit Agricole     & Total / Sanofi / L'Oréal \\
+  Airbus / Safran                    & BNP / Airbus / LVMH \\
+  Airbus / Safran / Thales           & Schneider / Air Liquide / Capgemini \\
+  L'Oréal / Danone                   & \\
+  L'Oréal / Pernod                   & \\
+  Vinci / Bouygues / Saint-Gobain    & \\
+  Capgemini / Dassault Systèmes      & \\
+  Schneider / Legrand                & \\
+  Total / Air Liquide                & \\
+  \hline
+\end{tabular}
+\caption{Les 20 paniers du backtest.}
+\label{tab:paniers}
+\end{table}
+
+Les paniers effectivement traités par le desk, plus d'une soixantaine, sont
+référencés dans le fichier \texttt{Correl/DATA/BBVA BASKET AUTOCALL.xlsx}. Ils
+comprennent des titres cotés sur d'autres places ; les étendre au backtest est l'une
+des prochaines étapes (section~\ref{sec:synthese}).
+
+\subsection{Propriétés des rendements}
+
+Les tests préalables sont menés sur la paire LVMH/Hermès (notebook
+\texttt{correlation.ipynb}, script \texttt{correlation\_tests.py}).
+
+\paragraph{Lois marginales.}
+Les rendements quotidiens présentent des queues épaisses (excès de kurtosis de
+$4{,}9$ pour LVMH et $6{,}3$ pour Hermès, normalité rejetée par le test de
+Jarque--Bera) et une forte hétéroscédasticité conditionnelle. Le test de Ljung--Box ne
+détecte que peu d'autocorrélation des rendements eux-mêmes ($p = 0{,}02$ pour LVMH,
+$0{,}23$ pour Hermès), mais rejette massivement l'absence d'autocorrélation des
+rendements au carré ($p < 10^{-150}$), de même que le test ARCH-LM d'Engle
+($p < 10^{-60}$). Un GARCH(1,1) à innovations de Student donne une persistance
+$\alpha + \beta \approx 0{,}99$ et $\nu \approx 5$ degrés de liberté.
+
+La volatilité variant fortement dans le temps, les tests sur des rendements bruts
+rejettent trop souvent la constance de la corrélation. Les tests de dépendance sont
+donc menés à la fois sur les rendements et sur les résidus standardisés par un GARCH
+univarié.
+
+\paragraph{Synchronisation et horizon des rendements.}
+Pour des titres cotés sur des places dont les horaires de clôture diffèrent, la
+corrélation des rendements quotidiens est biaisée à la baisse : une information
+publiée après la clôture d'une place n'est intégrée dans son cours que le lendemain
+(effet Epps). C'est par exemple le cas de la paire SPX/SX5E, l'Euro Stoxx 50
+clôturant à 17h30 et le S\&P~500 à 22h00 (heure de Paris). On utilise alors des
+rendements sur plusieurs jours, ou une covariance corrigée des retards
+$\gamma_{XY}(-1) + \gamma_{XY}(0) + \gamma_{XY}(+1)$ (Burns, Engle et Mezrich, 1998).
+
+Toutes nos actions cotant sur Euronext Paris et clôturant au même instant, ce biais
+devrait être absent. Nous l'avons vérifié en calculant la corrélation de LVMH/Hermès
+sur des rendements non chevauchants de $h$ jours (tableau~\ref{tab:horizon}).
+
+\begin{table}[H]
+\centering
+\begin{tabular}{cccc}
+  \hline
+  Horizon (jours) & Observations & Corrélation & IC à 95\,\% (Fisher) \\
+  \hline
+  1  & 5\,588 & 0,605 & [0,59 ; 0,62] \\
+  2  & 2\,794 & 0,619 & [0,60 ; 0,64] \\
+  5  & 1\,117 & 0,599 & [0,56 ; 0,64] \\
+  10 & 558    & 0,609 & [0,55 ; 0,66] \\
+  20 & 279    & 0,556 & [0,47 ; 0,63] \\
+  60 & 93     & 0,605 & [0,46 ; 0,72] \\
+  \hline
+\end{tabular}
+\caption{Corrélation LVMH/Hermès selon l'horizon des rendements.}
+\label{tab:horizon}
+\end{table}
+
+La corrélation est stable autour de $0{,}60$ de 1 à 60 jours, et tous les intervalles
+de confiance contiennent la valeur quotidienne : il n'y a pas de biais de
+synchronisation. Nous utilisons donc les rendements quotidiens, qui fournissent cinq
+fois plus d'observations que les rendements hebdomadaires. Pour les paniers
+multi-places du desk, ce test devra être refait, et complété par un test de
+Ljung--Box sur les corrélations croisées retardées (test de Haugh, 1976), qui détecte
+directement l'effet de retard d'une place sur l'autre.
+
+\clearpage
+
+
+\section{Protocole d'évaluation}
+\label{sec:protocole}
+
+Tous les modèles sont évalués selon le même protocole, implémenté dans les scripts
+\texttt{constant\_correlation.py}, \texttt{rolling\_correlation.py},
+\texttt{ewma\_correlation.py} et \texttt{dcc\_correlation.py}. Les figures de ce
+document sont produites par \texttt{Reports/Correlation/make\_figures.py}.
+
+\subsection{Corrélation réalisée et prévisions}
+
+\paragraph{Horizons.}
+Les horizons de prévision sont
+$H \in \{1\text{m}, 2\text{m}, 3\text{m}, 6\text{m}, 1\text{a}, 2\text{a}, 3\text{a}, 5\text{a}\}$,
+soit de 21 à 1\,260 jours ouvrés, ce qui couvre les maturités des autocalls.
+
+\paragraph{Cible.}
+Pour une date de départ $s$, la cible est la corrélation de Pearson des rendements
+quotidiens réalisée sur la durée de vie du produit, $\rho^{\text{real}}_{s,H}$,
+calculée sur $[s, s+H)$ selon l'équation~\eqref{eq:pearson}. C'est la corrélation
+qu'aurait effectivement subie une position couverte en delta sur cette période.
+
+\paragraph{Dates de prévision.}
+Une date de départ est prise tous les 21 jours ouvrés, après 2 ans d'historique (5 ans
+pour l'étude des fenêtres glissantes, afin que toutes les fenêtres soient pleines). Pour
+les modèles DCC, la première date est le 14 décembre 2006 pour les paniers cotés depuis
+2005, qui comptent 243 dates de prévision à 1 mois, 232 à 1 an et 184 à 5 ans (un peu
+moins pour Schneider/Legrand).
+À chaque date, chaque modèle fournit une prévision de la corrélation moyenne sur
+$[s, s+H)$.
+
+\paragraph{Hors échantillon.}
+Les prévisions n'utilisent que les rendements antérieurs à $s$, y compris pour
+l'estimation des paramètres : c'est la prévision qu'un pricer aurait réellement pu
+faire. Les résultats présentés sont hors échantillon, sauf mention contraire.
+
+\paragraph{Référence.}
+La référence est la \textbf{corrélation constante historique} : la corrélation de tous
+les rendements connus à la date $s$ (fenêtre croissante, \emph{expanding window}).
+Les fenêtres glissantes de 1, 2 et 5 ans, qui correspondent à la pratique actuelle,
+sont évaluées sur les mêmes fenêtres (section~\ref{subsec:rolling}).
+
+\paragraph{Erreur.}
+Pour chaque panier et chaque horizon, l'erreur est la RMSE entre prévision et
+corrélation réalisée, poolée sur les paires du panier (une paire pour deux actions,
+trois paires pour trois actions). Les tableaux présentent la médiane sur les
+20 paniers.
+
+\subsection{Plancher de bruit et hypothèse nulle}
+\label{subsec:h0}
+
+Même parfaitement prévue, la corrélation réalisée sur $H$ jours est une estimation
+bruitée de la vraie corrélation : son écart-type est d'environ
+$(1-\rho^2)/\sqrt{H}$ pour des rendements i.i.d. gaussiens, et davantage avec des
+queues épaisses. À 1 mois, ce bruit domine l'erreur de n'importe quel modèle. Pour
+séparer ce bruit de l'erreur imputable au modèle, on simule les données sous
+l'hypothèse nulle suivante :
+\begin{center}
+  \emph{$H_0$ : la vraie corrélation conditionnelle au jour $t$ est la corrélation
+  glissante sur un an $R_t$}, \\
+  corrélation des résidus GARCH(1,1)-t standardisés sur $[t-252, t)$.
+\end{center}
+Sous $H_0$, la corrélation bouge, exactement autant que la corrélation des 252 derniers
+jours.
+
+\paragraph{Bootstrap filtré.}
+$H_0$ est simulée 1\,000 fois par panier, conditionnellement aux volatilités et au
+chemin de corrélation observés :
+\begin{enumerate}
+  \item on estime un GARCH(1,1)-t sur chaque action, ce qui fournit les volatilités
+        $\sigma_{i,t}$ et les résidus standardisés $\varepsilon_{i,t}$ ;
+  \item on blanchit les résidus avec le facteur de Cholesky $C_t$ de $R_t$ :
+        $u_t = C_t^{-1}\varepsilon_t$ ;
+  \item pour chaque jour simulé, on tire au hasard un jour du passé et on prend le
+        vecteur complet $u^*_t$ de ses résidus blanchis, ce qui préserve la
+        dépendance contemporaine et les queues épaisses ;
+  \item on recolore et on remet à l'échelle :
+        $r^*_{t} = \mu + \sigma_t \odot C_t u^*_t$.
+\end{enumerate}
+Les actions simulées ont ainsi les mêmes queues épaisses, le même historique de
+volatilité et le même chemin de corrélation que les vraies. Les volatilités ne sont
+pas re-simulées par la récurrence GARCH : les résidus extrêmes, réinjectés dans la
+variance, produiraient des trajectoires explosives et une distribution sous $H_0$
+beaucoup trop large.
+
+\paragraph{Plancher de bruit et excès de RMSE.}
+Le \textbf{plancher de bruit} est la RMSE, sous $H_0$, entre la corrélation réalisée
+d'une fenêtre et la vraie corrélation de cette fenêtre. C'est l'erreur que ferait
+même une connaissance parfaite de la vraie corrélation. L'\textbf{excès de RMSE}
+\begin{equation}
+  \text{excès} = \sqrt{\max\big(\text{RMSE}^2 - \text{plancher}^2,\; 0\big)}
+\end{equation}
+isole la part de l'erreur due aux mouvements de la corrélation que la prévision ne
+suit pas. Le plancher médian vaut $0{,}195$ à 1 mois, $0{,}064$ à 1 an et $0{,}034$ à
+5 ans.
+
+\subsection{Tests statistiques}
+\label{subsec:tests}
+
+\paragraph{Tests de Monte Carlo.}
+Pour la corrélation constante et les fenêtres glissantes, chaque statistique
+(RMSE, statistique d'homogénéité de Fisher) est comparée à sa distribution simulée
+sous $H_0$. La $p$-value est bilatérale : on rejette si la statistique observée est
+trop grande (la corrélation réalisée varie plus que ne l'implique $H_0$) ou trop
+petite (une partie des mouvements de la corrélation glissante n'est que du bruit
+d'estimation).
+
+\paragraph{Diebold--Mariano.}
+Le test de Diebold et Mariano (1995) détermine si l'écart d'erreur entre deux
+prévisions est statistiquement significatif. Pour chaque date $s$, on note $d_s$ la
+moyenne sur les paires du différentiel des erreurs quadratiques des deux modèles.
+Sous $H_0 : \mathbb{E}[d_s] = 0$, les deux modèles ont la même précision, et
+\begin{equation}
+  DM = \frac{\bar d}{\sqrt{\hat\Omega / K}} \;\sim\; \mathcal{N}(0,1),
+\end{equation}
+où $K$ est le nombre de dates et $\hat\Omega$ la variance de long terme de $d_s$. Les
+fenêtres de deux dates consécutives se chevauchant, $\hat\Omega$ est estimée par
+Newey--West avec $\lceil H/21 \rceil - 1$ retards.
+
+\paragraph{Mincer--Zarnowitz.}
+La régression de Mincer et Zarnowitz (1969)
+\begin{equation}
+  \rho^{\text{real}}_{s,H} = a + b\, \hat\rho_{s} + u_s,
+\end{equation}
+poolée sur les paires, vérifie si une prévision est correctement calibrée. Une
+prévision parfaite donne $a = 0$ et $b = 1$ ; cette hypothèse jointe est testée par un
+test de Wald, avec une variance de Newey--West. Un coefficient $0 < b < 1$ signifie
+que la prévision varie plus que la corrélation réalisée : elle sur-réagit.
+
+\paragraph{Tests multiples.}
+Avec 20 paniers testés à chaque horizon, quelques rejets sont attendus par hasard.
+Les $p$-values sont donc corrigées par la procédure de Benjamini et Hochberg (1995),
+qui contrôle le taux de fausses découvertes à $5\,\%$.
+
+\paragraph{Puissance.}
+Les fenêtres se chevauchant, le nombre d'observations indépendantes est faible aux
+horizons longs : environ 4 fenêtres indépendantes à 5 ans. Les $p$-values de
+Newey--West y sont optimistes, et une absence de rejet signifie \og non
+distinguable \fg{} plutôt que \og équivalent \fg.
+
+\clearpage
+
+\section{Modèles de corrélation}
+\label{sec:modeles}
+
+Nous développons ci-après les modèles de corrélation implémentés, leurs spécificités,
+leur calibration et leurs résultats. Nous commençons par le modèle naïf de corrélation
+constante et par la corrélation glissante utilisée aujourd'hui, puis nous étudions
+l'EWMA, le modèle le plus répandu pour la corrélation historique, et enfin le DCC, sa
+variante asymétrique (ADCC) et leurs versions sur copules, qui tiennent compte des
+queues épaisses.
+
+\subsection{Corrélation constante}
+\label{subsec:constante}
+
+Les modèles de corrélation constante sont implémentés dans
+\texttt{constant\_correlation.py}, et les tests correspondants dans le notebook
+\texttt{constant\_correlation.ipynb}.
+
+\subsubsection{Définition}
+
+On rappelle la formule de la corrélation de Pearson sur une fenêtre de $h$ jours se
+terminant en $t$ :
+\begin{equation}
+  r_{t}(h) = \frac{\sum_{i=t-h+1}^{t} (X_i - \bar{X}_{t,h})(Y_i - \bar{Y}_{t,h})}
+  {\sqrt{\sum_{i=t-h+1}^{t} (X_i - \bar{X}_{t,h})^2}\, \sqrt{\sum_{i=t-h+1}^{t} (Y_i - \bar{Y}_{t,h})^2}}.
+  \label{eq:pearson}
+\end{equation}
+Deux corrélations constantes sont comparées à la corrélation réalisée sur la durée de
+vie du produit :
+\begin{itemize}
+  \item la constante \textbf{dans l'échantillon} : la corrélation sur tout
+        l'historique. C'est le mieux qu'une constante puisse faire, avec la
+        connaissance du futur ;
+  \item la constante \textbf{hors échantillon} : la corrélation de tous les
+        rendements connus avant le départ du produit (fenêtre croissante). C'est la
+        constante qu'un pricer aurait réellement pu utiliser.
+\end{itemize}
+
+La figure~\ref{fig:correl_realisee} montre, pour LVMH/Hermès et BNP/SocGen, la
+corrélation réalisée sur le dernier mois, la dernière année et les cinq dernières
+années, comparée à la constante sur tout l'historique. Sur un mois, la corrélation
+réalisée est essentiellement du bruit. Sur un à cinq ans, le bruit est faible et ce
+qui reste est le mouvement lent de la corrélation elle-même. La corrélation à
+utiliser pour le pricing dépend donc de la maturité du produit.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/constant.png}
+  \caption{Corrélation réalisée sur le dernier mois, la dernière année et les cinq
+  dernières années, et constante sur tout l'historique.}
+  \label{fig:correl_realisee}
+\end{figure}
+
+\subsubsection{Test de Fisher}
+\label{subsubsec:fisher}
+
+\paragraph{Transformation de Fisher.}
+La corrélation empirique $\hat\rho$ a une distribution asymétrique et une variance qui
+dépend de $\rho$. Pour des rendements i.i.d. gaussiens, la transformation de Fisher
+\begin{equation}
+  z = \operatorname{atanh}(\hat\rho) = \frac{1}{2} \ln \frac{1 + \hat\rho}{1 - \hat\rho}
+\end{equation}
+suit approximativement une loi normale de moyenne $\operatorname{atanh}(\rho)$ et de
+variance $1/(n-3)$, où $n$ est le nombre d'observations. On en déduit des intervalles
+de confiance (tableau~\ref{tab:horizon}) et des tests sur la corrélation.
+
+\paragraph{Test d'homogénéité.}
+On découpe l'historique en $K$ sous-périodes de $n_k$ observations et on calcule la
+corrélation $\hat\rho_k$ de chacune. Sous l'hypothèse
+$H_0 : \rho_1 = \dots = \rho_K$,
+\begin{equation}
+  Q = \sum_{k=1}^{K} (n_k - 3)\,(z_k - \bar z)^2 \;\sim\; \chi^2(K-1),
+  \qquad \bar z = \frac{\sum_k (n_k-3)\, z_k}{\sum_k (n_k - 3)}.
+\end{equation}
+
+\paragraph{Résultats sur LVMH/Hermès.}
+Avec des sous-périodes annuelles (22 années, 21 degrés de liberté), on obtient
+$Q = 490$ sur les rendements bruts et $Q = 429$ sur les résidus GARCH, soit des
+$p$-values de l'ordre de $10^{-90}$ et $10^{-77}$ : la constance est très largement
+rejetée. La corrélation annuelle va de $0{,}10$ (2014) à $0{,}85$ (2022), avec un
+changement de niveau net vers 2015 : environ $0{,}5$ avant, environ $0{,}75$ après. Une
+corrélation historique unique sur vingt ans mélangerait donc deux régimes.
+
+\paragraph{Limite.}
+La loi $\chi^2$ suppose des rendements i.i.d. gaussiens. Avec des queues épaisses et
+une volatilité variable, la variance de $z_k$ est sous-estimée et le test rejette trop
+souvent. Dans l'étude des 20 paniers, la statistique $Q$ est donc calculée sur les
+$\lfloor T/H \rfloor$ fenêtres disjointes de $H$ jours et comparée à sa distribution
+simulée sous $H_0$ (section~\ref{subsec:h0}), et non à la loi $\chi^2$.
+
+\subsubsection{Test d'Engle--Sheppard}
+\label{subsubsec:engle_sheppard}
+
+Le test d'Engle et Sheppard (2001) porte sur la constance de la corrélation
+\emph{conditionnelle}, c'est-à-dire sur la prévisibilité de la corrélation à partir du
+passé. Il est mené sur les résidus standardisés $\varepsilon_t$ d'un GARCH(1,1)-t :
+\begin{enumerate}
+  \item on estime la corrélation constante $\bar R$ des résidus et on les blanchit
+        avec son facteur de Cholesky $L$ : $u_t = L^{-1}\varepsilon_t$. Sous $H_0$,
+        les composantes de $u_t$ sont non corrélées à chaque date ;
+  \item on forme les produits croisés $Y_t = u_{i,t}\, u_{j,t}$ pour chaque paire,
+        qui n'ont aucune prévisibilité sous $H_0$ ;
+  \item on régresse $Y_t$ sur une constante et ses $s$ propres retards :
+        $Y_t = \delta_0 + \delta_1 Y_{t-1} + \dots + \delta_s Y_{t-s} + \eta_t$,
+        avec les mêmes coefficients pour toutes les paires ;
+  \item sous $H_0$, tous les coefficients sont nuls et
+        \begin{equation}
+          \frac{\hat\delta^{\top} X^{\top} X \hat\delta}{\hat\sigma^2_\eta} \;\sim\; \chi^2(s+1).
+        \end{equation}
+\end{enumerate}
+L'intérêt de ce test est d'éviter le problème de paramètre non identifié du test du
+rapport de vraisemblance du CCC contre le DCC (section~\ref{subsec:dcc}).
+
+\paragraph{Résultats sur LVMH/Hermès.}
+Le tableau~\ref{tab:engle_sheppard} donne le test pour 1, 5 et 10 retards.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{cccc}
+  \hline
+  Retards $s$ & Statistique & Degrés de liberté & $p$-value \\
+  \hline
+  1  & 23,3 & 2  & $9 \times 10^{-6}$ \\
+  5  & 33,1 & 6  & $1 \times 10^{-5}$ \\
+  10 & 47,1 & 11 & $2 \times 10^{-6}$ \\
+  \hline
+\end{tabular}
+\caption{Test d'Engle--Sheppard sur les résidus GARCH de LVMH/Hermès.}
+\label{tab:engle_sheppard}
+\end{table}
+
+La constance de la corrélation conditionnelle est rejetée quel que soit le nombre de
+retards : la corrélation d'aujourd'hui est prévisible à partir des chocs passés. Le
+test est implémenté pour un nombre quelconque d'actions
+(\texttt{constant\_correlation.engle\_sheppard\_test}) mais n'a été appliqué qu'à
+LVMH/Hermès ; l'étendre aux 20 paniers est immédiat.
+
+\subsubsection{Test de Monte Carlo sur les 20 paniers}
+
+Les tests de Fisher et d'Engle--Sheppard établissent que la corrélation n'est pas
+constante. La question utile pour le pricing est plutôt de savoir de combien elle
+bouge. Nous testons donc l'hypothèse $H_0$ de la section~\ref{subsec:h0} : la vraie
+corrélation est la corrélation glissante sur un an. Pour chaque panier et chaque
+horizon, la RMSE de chaque constante et la statistique d'homogénéité de Fisher sont
+comparées à leur distribution sous $H_0$ (1\,000 simulations par panier).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcccccccc}
+  \hline
+  Statistique & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+  \hline
+  RMSE, constante dans l'échantillon & 5 & 1 & 1 & 1 & 0 & 0 & 0 & 0 \\
+  RMSE, fenêtre croissante           & 4 & 4 & 3 & 2 & 1 & 0 & 0 & 0 \\
+  RMSE, fenêtre glissante 1 an       & 2 & 0 & 0 & 0 & 0 & 0 & 0 & 0 \\
+  RMSE, fenêtre glissante 5 ans      & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 \\
+  Statistique de Fisher $Q$          & 4 & 2 & 1 & 1 & 1 & 1 & 1 & 1 \\
+  \hline
+\end{tabular}
+\caption{Nombre de paniers (sur 20) pour lesquels $H_0$ est rejetée à $5\,\%$ après
+correction de Benjamini--Hochberg. Tous les rejets vont dans le même sens : la
+statistique observée est trop grande.}
+\label{tab:mc_constante}
+\end{table}
+
+\paragraph{Validité des tests.}
+Sur 40 historiques artificiels de LVMH/Hermès simulés sous $H_0$, les tests rejettent
+dans 0 à 2\,\% des cas, en dessous du seuil nominal de 5\,\%. Ils sont donc valides
+mais conservateurs : sur chaque historique artificiel, la vraie corrélation est
+ré-estimée comme la corrélation glissante de cet historique, ce qui ajoute un an de
+bruit d'estimation et laisse la corrélation bouger plus que dans le vrai processus.
+Une absence de rejet est donc un argument faible.
+
+\paragraph{Lecture.}
+$H_0$ est compatible avec les données pour la plupart des paniers. Elle est rejetée
+pour au plus 5 paniers sur 20 à 1 mois, 0 à 2 au-delà de 2 mois et presque jamais
+au-delà d'un an. Tous les rejets vont dans le même sens : la corrélation réalisée
+varie \emph{plus} que ne l'implique la corrélation glissante sur un an. Les
+statistiques observées dépassent leur médiane sous $H_0$ de 2 à 9\,\% entre 1 et
+6 mois, et de 0 à 5\,\% entre 1 et 5 ans : la corrélation a des mouvements infra-annuels
+(crises, chocs sectoriels) que la fenêtre d'un an lisse.
+
+\subsubsection{Ampleur de l'erreur}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcccccccc}
+  \hline
+  Constante & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+  \hline
+  Dans l'échantillon          & 0,146 & 0,142 & 0,141 & 0,129 & 0,122 & 0,106 & 0,094 & 0,084 \\
+  Fenêtre croissante          & 0,146 & 0,143 & 0,144 & 0,135 & 0,137 & 0,137 & 0,137 & 0,136 \\
+  Fenêtre glissante 1 an      & 0,129 & 0,127 & 0,132 & 0,132 & 0,134 & 0,130 & 0,134 & 0,137 \\
+  Fenêtre glissante 5 ans     & 0,130 & 0,129 & 0,132 & 0,133 & 0,133 & 0,122 & 0,114 & 0,120 \\
+  \hline
+\end{tabular}
+\caption{Excès de RMSE médian sur les 20 paniers (erreur hors bruit
+d'échantillonnage).}
+\label{tab:excess_constante}
+\end{table}
+
+Une fois le bruit d'échantillonnage retiré, l'erreur de la constante historique hors
+échantillon reste d'environ $0{,}14$ à tous les horizons. Même avec la connaissance du
+futur, la meilleure constante garde une erreur de $0{,}12$ à 1 an et de $0{,}08$ à
+5 ans. Les fenêtres glissantes la réduisent à environ $0{,}13$ (1 an, jusqu'à 3 mois)
+et $0{,}11$ à $0{,}12$ (5 ans, à partir de 2 ans).
+
+\paragraph{Conclusion.}
+Une corrélation constante reste une donnée d'entrée utilisable, mais sur 1 à 5 ans la
+corrélation réalisée d'un panier s'écarte typiquement de la constante historique
+d'environ $\pm 0{,}13$. Cette dispersion est de l'ordre de celle qu'implique la
+corrélation glissante sur un an, ce qui fournit une première base pour calibrer une
+marge de prudence sur la corrélation.
+
+\clearpage
+\subsection{Corrélation glissante}
+\label{subsec:rolling}
+
+\subsubsection{Définition}
+
+La corrélation glissante (\emph{rolling correlation}) est la modélisation actuellement
+utilisée par l'équipe de pricing, telle qu'implémentée dans Numerix. Elle est étudiée
+dans \texttt{rolling\_correlation.py} et le notebook \texttt{rolling\_correlation.ipynb}.
+
+À la date $s$, elle est définie comme la corrélation de Pearson des $L$ derniers
+rendements (équation~\eqref{eq:pearson}), calculée sur les jours où toutes les actions
+du panier cotent. On compare trois fenêtres : $L = 252$ (1 an), $504$ (2 ans) et
+$1\,260$ (5 ans), à la fenêtre croissante.
+
+On peut l'écrire de manière équivalente comme un estimateur de covariance à poids
+égaux :
+\begin{equation}
+  \hat\Sigma_s^{\text{roll}} = \frac{1}{L} \sum_{k=1}^{L} \tilde r_{s-k}\, \tilde r_{s-k}^{\top},
+  \qquad
+  \hat\rho_{ij,s} = \frac{\hat\Sigma_{ij,s}}{\sqrt{\hat\Sigma_{ii,s}\,\hat\Sigma_{jj,s}}},
+\end{equation}
+où $\tilde r_t$ désigne les rendements centrés sur la fenêtre. Chaque observation
+reçoit le poids $1/L$ tant qu'elle est dans la fenêtre, puis un poids nul.
+
+\subsubsection{Prévision implicite}
+
+Utilisée pour le pricing, la corrélation glissante revient à faire la prévision
+suivante, quel que soit l'horizon $H$ :
+\begin{equation}
+  \mathbb{E}_s\big[\rho_{ij,s+h}\big] = \hat\rho_{ij,s}(L), \qquad \forall h.
+\end{equation}
+La structure par terme de la corrélation est donc plate : le modèle ne prévoit aucun
+retour vers un niveau de long terme. Pour un produit de maturité trois ans pricé juste
+après un épisode de forte corrélation, la totalité de l'écart à la moyenne est
+transmise au prix. C'est la même limite que pour l'EWMA
+(section~\ref{subsec:ewma}), et c'est ce que le DCC cherche à corriger
+(section~\ref{subsec:dcc}).
+
+\subsubsection{Choix de la fenêtre}
+
+Le choix de $L$ résulte d'un arbitrage biais--variance :
+\begin{itemize}
+  \item une \textbf{fenêtre courte} suit rapidement les changements de régime, mais
+        l'estimation est très bruitée ;
+  \item une \textbf{fenêtre longue} donne une estimation plus stable, mais réagit
+        lentement et mélange des régimes de marché différents.
+\end{itemize}
+La figure~\ref{fig:correl_realisee} illustre cet arbitrage : sur LVMH/Hermès, la
+corrélation sur 1 an passe sous $0{,}1$ en 2015, alors que la corrélation sur 5 ans
+reste autour de $0{,}4$.
+
+\paragraph{Résultats.}
+Les fenêtres sont comparées sur les mêmes dates, à partir de 5 ans d'historique
+(premières prévisions en décembre 2009), soit de 148 à 207 fenêtres par panier selon
+l'horizon (figure~\ref{fig:rolling_rmse}).
+\begin{itemize}
+  \item La \textbf{fenêtre d'un an} a la RMSE médiane la plus faible de 1 à 3 mois
+        ($0{,}231$ contre $0{,}254$ pour la fenêtre croissante à 1 mois). Au-delà de
+        2 ans, elle devient moins bonne que la fenêtre croissante, significativement
+        pour 2 à 4 paniers.
+  \item La \textbf{fenêtre de 5 ans} est la meilleure à partir d'un an : RMSE
+        médiane de $0{,}146$, $0{,}125$, $0{,}114$ et $0{,}125$ à 1, 2, 3 et 5 ans,
+        contre $0{,}150$, $0{,}142$, $0{,}143$ et $0{,}141$ pour la fenêtre croissante.
+  \item La \textbf{fenêtre de 2 ans} n'est jamais la meilleure.
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/rolling_rmse.png}
+  \caption{RMSE médiane des fenêtres glissantes et de la fenêtre croissante (à gauche,
+  bande : intervalle interquartile) et RMSE médiane attendue sous $H_0$ (à droite).}
+  \label{fig:rolling_rmse}
+\end{figure}
+
+\paragraph{Tests.}
+\begin{itemize}
+  \item \textbf{Diebold--Mariano} : les fenêtres glissantes ne battent
+        significativement la fenêtre croissante que pour 6 à 10 paniers sur 20 entre
+        1 et 3 mois, et pour aucun à 1 an.
+  \item \textbf{Comparaison avec $H_0$} : sur des historiques artificiels où $H_0$ est
+        vraie, la fenêtre d'un an bat significativement la fenêtre croissante dans
+        92 à 100\,\% des cas entre 1 et 3 mois. Sur les données réelles, le gain est
+        bien plus faible (ratio médian de RMSE de $0{,}89$ à $0{,}93$). Une grande partie
+        des variations de la corrélation glissante sur un an est donc du bruit
+        d'estimation, ou se résorbe en quelques mois.
+  \item \textbf{Mincer--Zarnowitz} : les pentes vont de $0{,}6$--$0{,}8$ à 1 mois à
+        $0{,}15$--$0{,}3$ à 5 ans : comme l'EWMA, les corrélations glissantes
+        sur-réagissent, d'autant plus que l'horizon est long.
+  \item \textbf{Erreur résiduelle} : l'excès de RMSE de la meilleure fenêtre reste
+        entre $0{,}11$ et $0{,}13$ (entre $0{,}13$ et $0{,}16$ pour la fenêtre
+        croissante).
+\end{itemize}
+
+\paragraph{Lien avec l'EWMA.}
+On peut relier une fenêtre $L$ à un paramètre $\lambda$ d'EWMA en égalisant l'âge
+moyen des observations : $(L-1)/2$ pour la fenêtre glissante, $\lambda/(1-\lambda)$
+pour l'EWMA. On obtient
+\begin{equation}
+  \lambda = \frac{L-1}{L+1} \quad \Longleftrightarrow \quad L = \frac{1+\lambda}{1-\lambda},
+\end{equation}
+soit $\lambda \approx 0{,}992$ pour une fenêtre d'un an. Les valeurs de $\lambda$
+calibrées par maximum de vraisemblance ($0{,}978$ à $0{,}9955$,
+section~\ref{subsec:ewma}) correspondent à des fenêtres équivalentes de 4 mois à
+1 an et 9 mois environ.
+
+\subsubsection{Effet fantôme}
+
+Les poids étant constants puis nuls, un choc de rendement important pèse dans
+l'estimation pendant exactement $L$ jours, puis disparaît d'un coup lorsqu'il sort de
+la fenêtre. La corrélation glissante présente alors un saut, alors même qu'aucune
+information nouvelle n'est arrivée sur le marché. Ce saut est un artefact de
+l'estimateur (\emph{effet fantôme}), visible un an après chaque crise sur la
+corrélation à 1 an. Il peut faire varier le prix d'un produit sans raison
+économique.
+
+\subsubsection{Incertitude de l'estimation}
+
+La corrélation glissante est une estimation ponctuelle. On peut lui associer un
+intervalle de confiance à l'aide de la transformation de Fisher
+(section~\ref{subsubsec:fisher}) :
+\begin{equation}
+  \left[\tanh\!\Big(z - \tfrac{1{,}96}{\sqrt{L-3}}\Big);\;
+        \tanh\!\Big(z + \tfrac{1{,}96}{\sqrt{L-3}}\Big)\right],
+  \qquad z = \operatorname{atanh}(\hat\rho).
+\end{equation}
+Au premier ordre, la demi-largeur vaut environ $1{,}96\,(1-\hat\rho^2)/\sqrt{L-3}$.
+Pour $\hat\rho = 0{,}6$ :
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcc}
+  \hline
+  Fenêtre & Nombre d'observations & Demi-largeur à $95\,\%$ \\
+  \hline
+  1 an, rendements quotidiens     & 252    & $\approx 0{,}08$ \\
+  5 ans, rendements quotidiens    & 1\,260 & $\approx 0{,}035$ \\
+  1 an, rendements hebdomadaires  & 52     & $\approx 0{,}18$ \\
+  \hline
+\end{tabular}
+\caption{Demi-largeur de l'intervalle de confiance de la corrélation glissante.}
+\label{tab:ic_rolling}
+\end{table}
+
+Ces ordres de grandeur sont optimistes : l'hétéroscédasticité et les queues épaisses
+augmentent la variance réelle de l'estimateur. Ils montrent aussi le coût d'un
+passage aux rendements hebdomadaires pour corriger un décalage horaire
+(section~\ref{sec:data}) : sur une fenêtre d'un an, l'intervalle est plus de deux fois
+plus large. Pour nos paniers, cotés sur une même place, ce passage n'est pas
+nécessaire.
+
+\subsubsection{Paniers à plus de deux actions}
+
+Pour un panier de $N$ actions, la matrice de corrélation glissante calculée sur les
+mêmes dates pour toutes les paires est semi-définie positive par construction. Ce
+n'est plus garanti si les paires sont estimées sur des historiques de longueurs
+différentes (introduction en bourse récente, suspension de cotation), avec des
+fenêtres différentes ou par des modèles différents. Dans ce cas, il faut projeter la
+matrice obtenue sur l'ensemble des matrices de corrélation avant de l'utiliser dans
+le pricer, par exemple par l'algorithme de projections alternées de Higham (2002),
+implémenté dans \texttt{correlation\_models.nearest\_correlation}.
+
+\paragraph{Conclusion.}
+Le choix de la fenêtre doit dépendre de la maturité : la corrélation de la dernière
+année jusqu'à 6 mois, celle des 5 dernières années au-delà d'un an. La corrélation
+glissante sur un an ne doit pas être traitée comme la vraie corrélation courante : ses
+variations surestiment les vraies, et pour une maturité longue il faut la ramener
+vers un niveau de long terme.
+
+\clearpage
+
+\subsection{EWMA}
+\label{subsec:ewma}
+
+Le modèle est implémenté dans \texttt{ewma\_correlation.py} et étudié dans le
+notebook \texttt{ewma\_correlation.ipynb}.
+
+\subsubsection{Définition}
+
+Le modèle EWMA (\emph{Exponentially Weighted Moving Average}), popularisé par
+RiskMetrics (J.P. Morgan, 1996), est l'estimateur de corrélation historique le plus
+répandu. Il pondère les observations passées avec des poids qui décroissent de manière
+géométrique : les observations récentes pèsent plus que les anciennes. La décroissance
+est contrôlée par un unique paramètre $\lambda \in\, ]0;1[$.
+
+Pour séparer la dynamique de la corrélation de celle des volatilités, nous
+l'appliquons aux résidus standardisés $\varepsilon_t$ d'un GARCH(1,1)-t estimé sur
+chaque action (section~\ref{subsec:dcc}) :
+\begin{equation}
+  Q_t = \lambda\, Q_{t-1} + (1-\lambda)\, \varepsilon_{t-1} \varepsilon_{t-1}^{\top},
+  \label{eq:ewma}
+\end{equation}
+ce qui revient, en développant la récurrence, à
+\begin{equation}
+  Q_t = (1-\lambda) \sum_{k \ge 0} \lambda^{k}\, \varepsilon_{t-1-k} \varepsilon_{t-1-k}^{\top}.
+\end{equation}
+La corrélation s'en déduit par normalisation :
+\begin{equation}
+  \rho_{ij,t} = \frac{q_{ij,t}}{\sqrt{q_{ii,t}\, q_{jj,t}}}.
+\end{equation}
+La récurrence est initialisée avec le moment d'ordre deux des 63 premiers jours, qui
+sont exclus de la vraisemblance. La version RiskMetrics d'origine applique la même
+récurrence directement aux rendements, ce qui impose le même $\lambda$ aux
+volatilités et aux corrélations.
+
+\paragraph{Demi-vie.}
+Le poids d'une observation est divisé par deux au bout de
+\begin{equation}
+  \tau_{1/2} = \frac{\ln 2}{-\ln \lambda} \text{ jours ouvrés.}
+\end{equation}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcc}
+  \hline
+  $\lambda$ & Demi-vie (jours ouvrés) & Remarque \\
+  \hline
+  $0{,}94$   & $\approx 11$  & valeur RiskMetrics \\
+  $0{,}978$  & $\approx 31$  & minimum (LVMH/Hermès) \\
+  $0{,}992$  & $\approx 86$  & médiane de nos calibrations \\
+  $0{,}9955$ & $\approx 154$ & maximum (Sanofi/BNP) \\
+  \hline
+\end{tabular}
+\caption{Demi-vie des observations selon $\lambda$.}
+\label{tab:demi_vie}
+\end{table}
+
+\paragraph{Avantages par rapport à la fenêtre glissante.}
+Les poids décroissent progressivement au lieu de tomber brutalement à zéro. L'EWMA
+ne présente donc pas d'effet fantôme (section~\ref{subsec:rolling}) : un choc
+s'estompe au fil du temps au lieu de disparaître d'un coup. Par ailleurs, si le même
+$\lambda$ est utilisé pour toutes les paires d'un panier, la matrice $Q_t$ est
+semi-définie positive par construction.
+
+\paragraph{Lien avec le DCC.}
+L'EWMA est le cas limite du DCC (section~\ref{subsec:dcc}) où $\alpha + \beta = 1$
+et $\beta = \lambda$ : la corrélation n'a alors plus de niveau de long terme vers
+lequel revenir.
+
+\subsubsection{Prévision implicite}
+
+La conséquence de cette absence de niveau de long terme est que la prévision EWMA
+est plate, quel que soit l'horizon :
+\begin{equation}
+  \mathbb{E}_t\big[Q_{t+h}\big] = Q_{t+1}, \qquad \forall h \ge 1.
+\end{equation}
+La corrélation EWMA est une martingale : la dernière corrélation estimée est utilisée
+telle quelle pour toutes les maturités. C'est une hypothèse raisonnable à court terme,
+mais pas pour un produit de plusieurs années : après un choc, l'EWMA transmet la
+totalité de l'écart à la moyenne à la corrélation de pricing. Ce point structurel
+explique la plupart des résultats empiriques présentés ci-dessous.
+
+\subsubsection{Estimation de \texorpdfstring{$\lambda$}{lambda}}
+
+\paragraph{Maximum de vraisemblance.}
+RiskMetrics fixe $\lambda = 0{,}94$ pour les données quotidiennes. Nous calibrons
+plutôt $\lambda$ sur chaque panier par maximum de la composante de corrélation de la
+vraisemblance gaussienne (section~\ref{subsec:dcc}) :
+\begin{equation}
+  \mathcal{L}_C(\lambda) = -\frac{1}{2} \sum_{t} \Big( \ln |R_t(\lambda)|
+  + \varepsilon_t^{\top} R_t(\lambda)^{-1} \varepsilon_t - \varepsilon_t^{\top}\varepsilon_t \Big).
+\end{equation}
+La vraisemblance est évaluée sur une grille de 40 valeurs de $\lambda$ réparties
+géométriquement entre $0{,}85$ et $0{,}9995$, et on retient le maximum. Deux
+calibrations sont comparées :
+\begin{itemize}
+  \item \textbf{dans l'échantillon} : $\lambda$ estimé sur tout l'historique ;
+  \item \textbf{hors échantillon} : $\lambda$ ré-estimé à chaque date de prévision sur
+        le passé uniquement.
+\end{itemize}
+Une recherche unidimensionnelle (section dorée ou méthode de Brent) permettrait
+d'affiner le maximum entre deux points de la grille, mais le gain est négligeable
+devant l'incertitude d'estimation.
+
+\paragraph{Résultats.}
+Dans l'échantillon, $\lambda$ va de $0{,}978$ (LVMH/Hermès) à $0{,}9955$
+(Sanofi/BNP), avec une médiane de $0{,}992$ : des demi-vies de 31 à 154 jours ouvrés,
+86 jours en médiane. Hors échantillon, les valeurs ré-estimées varient davantage au
+cours du temps, de $0{,}946$ à $0{,}9995$ selon les paniers et les dates. Ces valeurs
+sont nettement supérieures à celle de RiskMetrics, calibrée pour prévoir le risque à
+un jour : les corrélations entre actions sont plus persistantes.
+
+\paragraph{Limite de la calibration par vraisemblance.}
+La vraisemblance mesure la qualité de la prévision à un jour, alors que le pricing
+a besoin de la corrélation moyenne sur toute la durée de vie du produit. Le
+$\lambda$ qui minimise, avec la connaissance du futur, l'erreur de prévision à
+l'horizon $H$,
+\begin{equation}
+  \lambda_H = \arg\min_{\lambda} \sum_{s} \big( \rho^{\text{EWMA}}_{s}(\lambda)
+  - \rho^{\text{real}}_{s,H} \big)^2,
+\end{equation}
+est plus lent : en médiane environ $0{,}993$ (demi-vie d'une centaine de jours) à
+1 mois, jusqu'à environ $0{,}996$ (demi-vie de l'ordre de 180 jours) à 2--3 ans. Sur
+LVMH/Hermès, le $\lambda$ choisi sur l'erreur de prévision à un an vaut $0{,}998$
+(demi-vie d'environ un an), contre $0{,}978$ par vraisemblance. Pour le pricing,
+$\lambda$ doit donc être choisi en fonction de la maturité du produit.
+
+\subsubsection{Résultats}
+
+La figure~\ref{fig:ewma_vs_realised} compare, pour deux paniers, la corrélation EWMA
+connue à chaque date avec la corrélation qui sera réalisée sur l'année suivante.
+L'EWMA suit de près la corrélation récente, alors que la corrélation réalisée sur un
+an bouge beaucoup moins.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/ewma_vs_realised.png}
+  \caption{Corrélation EWMA (prévision), constante historique en fenêtre croissante, et
+  corrélation réalisée sur l'année suivante.}
+  \label{fig:ewma_vs_realised}
+\end{figure}
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lcccccccc}
+    \hline
+    Horizon & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    Constante (fenêtre croissante) & 0,247 & 0,202 & 0,186 & 0,163 & 0,151 & 0,145 & 0,143 & 0,142 \\
+    EWMA                           & 0,225 & 0,182 & 0,169 & 0,156 & 0,148 & 0,144 & 0,141 & 0,148 \\
+    \hline
+    Plancher de bruit              & 0,195 & 0,141 & 0,117 & 0,087 & 0,064 & 0,048 & 0,041 & 0,034 \\
+    \hline
+    Excès de RMSE, constante       & 0,145 & 0,143 & 0,144 & 0,135 & 0,137 & 0,137 & 0,137 & 0,136 \\
+    Excès de RMSE, EWMA            & 0,120 & 0,115 & 0,119 & 0,126 & 0,129 & 0,136 & 0,135 & 0,143 \\
+    \hline
+  \end{tabular}
+  \caption{RMSE et excès de RMSE médians hors échantillon sur les 20 paniers.}
+  \label{tab:rmse_ewma}
+\end{table}
+
+Le tableau~\ref{tab:rmse_ewma} montre que :
+\begin{itemize}
+  \item à court terme, l'EWMA prévoit mieux que la constante : $0{,}225$ contre
+        $0{,}247$ à 1 mois, $0{,}169$ contre $0{,}186$ à 3 mois. Sa réactivité lui
+        permet de suivre les changements de régime ;
+  \item l'avantage disparaît vers un an ($0{,}148$ contre $0{,}151$) et s'inverse à
+        5 ans ($0{,}148$ contre $0{,}142$), ce qui est cohérent avec l'absence de
+        retour à la moyenne ;
+  \item l'excès de RMSE de l'EWMA passe de $0{,}12$ à 1 mois à $0{,}14$ à 5 ans, le
+        même niveau que la constante : ni l'un ni l'autre ne suit les déplacements
+        lents du niveau de la corrélation.
+\end{itemize}
+
+Une RMSE plus faible ne suffit pas à conclure : l'écart peut être dû au hasard de
+l'échantillon. Nous avons donc réalisé les tests de la section~\ref{subsec:tests}.
+
+\subsubsection{Test de Diebold--Mariano}
+
+Le différentiel de perte est, à chaque date, la moyenne sur les paires de
+$\big(e^{\text{EWMA}}_s\big)^2 - \big(e^{\text{const}}_s\big)^2$, les deux prévisions
+étant hors échantillon. Une statistique négative signifie que l'EWMA est meilleur.
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lcccccccc}
+    \hline
+    Horizon & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    EWMA meilleur / constante meilleure & 11/0 & 8/0 & 5/0 & 5/0 & 1/1 & 0/2 & 0/2 & 0/4 \\
+    \hline
+  \end{tabular}
+  \caption{Nombre de paniers (sur 20) où l'EWMA est significativement meilleur /
+  significativement moins bon que la constante (Benjamini--Hochberg, $5\,\%$).}
+  \label{tab:dm_ewma}
+\end{table}
+
+L'EWMA est significativement meilleur que la constante pour 11 paniers sur 20 à
+1 mois, 8 à 2 mois et 5 à 3 et 6 mois. À partir d'un an, il ne l'est plus pour aucun
+panier (sauf un à 1 an), et la constante devient significativement meilleure pour 1 à
+4 paniers.
+
+\subsubsection{Test de Mincer--Zarnowitz}
+
+On estime $\rho^{\text{real}}_{s,H} = a + b\, \rho^{\text{EWMA}}_{s} + u_s$, poolé sur
+les paires de chaque panier.
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lcccccccc}
+    \hline
+    Horizon & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    $a$ médian & 0,20 & 0,23 & 0,24 & 0,26 & 0,31 & 0,39 & 0,43 & 0,46 \\
+    $b$ médian & 0,65 & 0,63 & 0,62 & 0,58 & 0,47 & 0,35 & 0,30 & 0,22 \\
+    Rejets de $(a,b) = (0,1)$ & 18 & 18 & 18 & 17 & 18 & 19 & 19 & 20 \\
+    \hline
+  \end{tabular}
+  \caption{Régression de Mincer--Zarnowitz de l'EWMA : coefficients médians et nombre
+  de paniers (sur 20) où $(a,b) = (0,1)$ est rejeté (Benjamini--Hochberg, $5\,\%$).}
+  \label{tab:mz_ewma}
+\end{table}
+
+À tous les horizons, $0 < b < 1$ strictement : quand l'EWMA prévoit une corrélation
+élevée, la corrélation réalisée l'est moins que prévu, et inversement. L'EWMA
+sur-réagit donc aux chocs de court terme, et d'autant plus que l'horizon est long :
+$b$ passe de $0{,}65$ à 1 mois à $0{,}22$ à 5 ans. L'hypothèse $(a,b) = (0,1)$ est
+rejetée pour 17 à 20 paniers sur 20 à chaque horizon : la calibration de l'EWMA par
+maximum de vraisemblance n'est pas satisfaisante pour le pricing.
+
+\subsubsection{Correction de la sur-réaction}
+
+La régression de Mincer--Zarnowitz fournit directement une correction. On peut
+réécrire la prévision corrigée sous la forme :
+\begin{equation}
+  \hat\rho^{\text{corr}}_s = a + b\, \rho^{\text{EWMA}}_s
+  = (1-b)\, \bar\rho + b\, \rho^{\text{EWMA}}_s,
+  \qquad \bar\rho = \frac{a}{1-b}.
+\end{equation}
+La prévision corrigée est une moyenne pondérée entre la prévision EWMA et un niveau
+de long terme $\bar\rho$, avec un poids sur l'EWMA qui décroît avec l'horizon. Avec les
+médianes à 1 mois, on trouve $\bar\rho \approx 0{,}57$ et un poids de $0{,}65$ sur
+l'EWMA ; à 5 ans, le poids n'est plus que de $0{,}22$. Ce calcul à partir des médianes
+est indicatif ; en pratique $a$ et $b$ sont estimés panier par panier.
+
+Cette correction a exactement la structure de la prévision du DCC
+(équation~\eqref{eq:dcc_average}), dans laquelle le poids sur la corrélation courante
+décroît avec l'horizon. Elle confirme que ce qui manque à l'EWMA est un retour à la
+moyenne. Pour être utilisée en pricing, la correction doit être estimée uniquement sur
+des données passées, en glissant l'échantillon de régression, afin d'éviter tout biais
+d'anticipation.
+
+\subsubsection{L'EWMA comme processus générateur}
+
+Contrairement à la constante, l'EWMA ne peut pas servir d'hypothèse nulle à un test
+de Monte Carlo. Simulée comme processus générateur des données, la corrélation EWMA
+est une martingale bornée sans retour à la moyenne : sur la longueur de l'échantillon,
+elle se disperse sur presque tout l'intervalle $[-1;1]$ (entre environ $-0{,}85$ et
+$+0{,}99$ en fin de trajectoire, avec $|\rho| > 0{,}9$ dans jusqu'à 85\,\% des
+trajectoires), alors que les corrélations observées restent dans une bande positive
+étroite. La distribution sous cette hypothèse est si large qu'aucun test contre elle
+n'a de puissance (un seul rejet avant correction, aucun après). C'est pourquoi l'EWMA
+est évalué comme une prévision.
+
+\subsubsection{Conclusion sur l'EWMA}
+
+L'EWMA est simple, robuste et sans effet fantôme. Jusqu'à 6 mois, il est une
+meilleure donnée d'entrée que la constante historique. Au-delà d'un an, il n'apporte
+plus rien : sa prévision doit être ramenée vers un niveau de long terme, avec un poids
+sur l'EWMA qui décroît avec la maturité ($b$ de $0{,}65$ à $0{,}22$). C'est ce que font
+les modèles à retour à la moyenne, et en premier lieu le DCC.
+
+\clearpage
+
+\subsection{Dynamic Conditional Correlation}
+\label{subsec:dcc}
+
+Les modèles de cette section et des deux suivantes sont implémentés dans
+\texttt{dcc\_correlation.py} et étudiés dans le notebook
+\texttt{dcc\_correlation.ipynb}.
+
+\subsubsection{Spécification}
+
+Le modèle DCC (\emph{Dynamic Conditional Correlation}, Engle 2002) sépare la
+modélisation des volatilités de celle de la corrélation. La matrice de covariance
+conditionnelle des rendements s'écrit :
+\begin{equation}
+  H_t = D_t R_t D_t, \qquad D_t = \operatorname{diag}(\sigma_{1,t}, \dots, \sigma_{N,t}),
+\end{equation}
+où :
+\begin{itemize}
+  \item $\sigma_{i,t}$ est la volatilité conditionnelle de l'action $i$, donnée par
+        un modèle GARCH univarié ;
+  \item $R_t$ est la matrice de corrélation conditionnelle, seule composante
+        réellement multivariée du modèle.
+\end{itemize}
+Cette séparation a deux avantages. D'une part, chaque volatilité peut être estimée
+séparément, avec la spécification la mieux adaptée à chaque action. D'autre part, la
+dynamique de la corrélation ne dépend que de deux paramètres, quel que soit le nombre
+d'actions du panier.
+
+\subsubsection{Modèles marginaux : estimation de \texorpdfstring{$D_t$}{D\_t}}
+
+Pour chaque action $i$, on modélise le rendement quotidien (en pourcentage) par
+$r_{i,t} = \mu_i + \sigma_{i,t}\, \varepsilon_{i,t}$, où $\varepsilon_{i,t}$ suit une
+loi de Student standardisée à $\nu_i$ degrés de liberté. Deux spécifications de la
+volatilité sont comparées :
+\begin{itemize}
+  \item \textbf{GARCH(1,1)-t} :
+        $\sigma_{i,t}^2 = \omega_i + \alpha_i\, (r_{i,t-1}-\mu_i)^2 + \beta_i\, \sigma_{i,t-1}^2$ ;
+  \item \textbf{GJR-GARCH(1,1,1)-t} (Glosten, Jagannathan et Runkle, 1993), qui ajoute
+        un effet de levier : les baisses augmentent davantage la volatilité que les
+        hausses de même ampleur,
+        \begin{equation}
+          \sigma_{i,t}^2 = \omega_i + \big(\alpha_i + \gamma_i\, \mathds{1}_{\{r_{i,t-1} < \mu_i\}}\big)
+          (r_{i,t-1}-\mu_i)^2 + \beta_i\, \sigma_{i,t-1}^2.
+        \end{equation}
+\end{itemize}
+Les paramètres sont estimés par maximum de vraisemblance, action par action. On en
+déduit les résidus standardisés
+\begin{equation}
+  \varepsilon_{i,t} = \frac{r_{i,t} - \mu_i}{\sigma_{i,t}},
+\end{equation}
+qui sont de variance unitaire et dont la matrice de covariance conditionnelle est
+$\mathbb{E}_{t-1}[\varepsilon_t \varepsilon_t^{\top}] = R_t$.
+
+\paragraph{Résultats.}
+Le test du rapport de vraisemblance du GJR contre le GARCH (somme sur les actions du
+panier, loi $\chi^2$ à $N$ degrés de liberté) rejette le GARCH pour les 20 paniers,
+avec une statistique médiane de 131. Sur les 23 actions de l'univers, le paramètre de
+levier médian est $\gamma \approx 0{,}075$ (entre $0{,}02$ et $0{,}18$), et le nombre
+de degrés de liberté médian $\nu \approx 5{,}3$ : les rendements quotidiens ont des
+queues nettement plus épaisses que la loi normale.
+
+\subsubsection{Dynamique de la corrélation}
+
+On fait évoluer une matrice auxiliaire $Q_t$ selon la récurrence :
+\begin{equation}
+  Q_t = (1 - \alpha - \beta)\, \bar Q + \alpha\, \varepsilon_{t-1} \varepsilon_{t-1}^{\top}
+        + \beta\, Q_{t-1},
+  \label{eq:dcc}
+\end{equation}
+puis on la normalise pour obtenir une vraie matrice de corrélation :
+\begin{equation}
+  R_t = \operatorname{diag}(Q_t)^{-1/2}\, Q_t\, \operatorname{diag}(Q_t)^{-1/2},
+  \qquad
+  \rho_{ij,t} = \frac{q_{ij,t}}{\sqrt{q_{ii,t}\, q_{jj,t}}}.
+\end{equation}
+\begin{itemize}
+  \item $\bar Q$ est la matrice cible de long terme. Elle est fixée par
+        \emph{correlation targeting} à la covariance empirique des résidus,
+        $\bar Q = \frac{1}{T} \sum_t \varepsilon_t \varepsilon_t^{\top}$, ce qui
+        retire $N(N-1)/2$ paramètres de l'optimisation ;
+  \item $\alpha$ mesure la réaction de la corrélation au dernier choc, $\beta$ sa
+        persistance ;
+  \item les contraintes $\alpha \ge 0$, $\beta \ge 0$ et $\alpha + \beta < 1$
+        garantissent que $Q_t$ reste définie positive et que le processus est
+        stationnaire.
+\end{itemize}
+Dans le cas limite $\alpha + \beta = 1$, la constante disparaît et on retrouve l'EWMA
+appliqué aux résidus standardisés, avec $\lambda = \beta$
+(section~\ref{subsec:ewma}). La différence essentielle avec l'EWMA est donc
+l'existence d'un niveau de long terme $\bar Q$ vers lequel la corrélation revient.
+
+Pour les paniers de trois actions, on utilise un DCC \emph{scalaire} : le même couple
+$(\alpha, \beta)$ pour les trois paires. Cette restriction garantit que $R_t$ est une
+matrice de corrélation valide, mais impose la même vitesse de réaction à toutes les
+paires du panier.
+
+\subsubsection{Estimation en deux étapes}
+
+Sous l'hypothèse de normalité conditionnelle, la log-vraisemblance se décompose
+exactement en une composante de volatilité et une composante de corrélation :
+\begin{equation}
+  \mathcal{L} = \underbrace{-\frac{1}{2} \sum_t \Big( N \ln 2\pi + 2 \ln |D_t|
+  + r_t^{\top} D_t^{-2} r_t \Big)}_{\mathcal{L}_V(\theta_{\text{vol}})}
+  \;\underbrace{-\,\frac{1}{2} \sum_t \Big( \ln |R_t| + \varepsilon_t^{\top} R_t^{-1}
+  \varepsilon_t - \varepsilon_t^{\top} \varepsilon_t \Big)}_{\mathcal{L}_C(\alpha, \beta \,\mid\, \theta_{\text{vol}})}.
+\end{equation}
+L'estimation se fait en deux étapes :
+\begin{enumerate}
+  \item on estime séparément les $N$ modèles GARCH univariés, ce qui fournit les
+        résidus $\varepsilon_t$ ;
+  \item $\bar Q$ étant fixée par targeting, on maximise $\mathcal{L}_C$ par rapport à
+        $(\alpha, \beta)$. Pour $N = 2$ et $N = 3$, le déterminant et la forme
+        quadratique de $R_t$ sont calculés en forme fermée, ce qui évite d'inverser
+        une matrice à chaque date. L'optimisation est faite par l'algorithme de
+        Nelder--Mead, les contraintes étant imposées par pénalisation.
+\end{enumerate}
+L'estimateur obtenu est convergent mais pas efficient : ses écarts-types doivent
+intégrer l'incertitude de la première étape, au moyen d'une matrice de covariance de
+type sandwich (Engle et Sheppard, 2001). Les rendements n'étant pas gaussiens,
+l'estimation s'interprète comme un quasi-maximum de vraisemblance, qui reste
+convergent pour les deux premiers moments conditionnels.
+
+\paragraph{Paramètres estimés.}
+Sur les 20 paniers, avec des marges GARCH(1,1)-t, les médianes sont
+$\alpha = 0{,}013$ et $\beta = 0{,}979$, soit une persistance
+$\varphi = \alpha + \beta = 0{,}993$ (entre $0{,}983$ et $0{,}999$ selon les
+paniers). La réaction quotidienne de la corrélation est faible, mais les chocs sont
+très persistants : leur effet est divisé par deux en une centaine de jours ouvrés.
+
+\subsubsection{Prévision et structure par terme de la corrélation}
+
+La normalisation empêche d'obtenir une forme fermée pour la prévision de $R_{t+h}$.
+L'approximation usuelle d'Engle et Sheppard (2001) consiste à appliquer directement
+la récurrence à la matrice de corrélation :
+\begin{equation}
+  \mathbb{E}_t\big[R_{t+h}\big] \approx \bar R + \varphi^{\,h-1}\big(R_{t+1} - \bar R\big),
+  \qquad \varphi = \alpha + \beta,
+  \label{eq:dcc_forecast}
+\end{equation}
+où $\bar R$ est la matrice de corrélation associée à $\bar Q$. La corrélation prévue
+converge géométriquement vers son niveau de long terme. Pour un produit de maturité
+$H$ jours, la corrélation moyenne attendue sur sa durée de vie vaut :
+\begin{equation}
+  \bar\rho_{ij}(t, H) = \frac{1}{H} \sum_{h=1}^{H} \mathbb{E}_t\big[\rho_{ij,t+h}\big]
+  \approx \bar\rho_{ij} + w(H)\, \big(\rho_{ij,t+1} - \bar\rho_{ij}\big),
+  \qquad w(H) = \frac{1 - \varphi^{H}}{H\, (1 - \varphi)}.
+  \label{eq:dcc_average}
+\end{equation}
+Le facteur $w(H)$ mesure la part de l'écart actuel à la moyenne qui se transmet à la
+corrélation de pricing. Avec la persistance médiane estimée, $\varphi = 0{,}993$ :
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lccccccc}
+  \hline
+  Maturité & 1 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+  \hline
+  $w(H)$   & $0{,}94$ & $0{,}82$ & $0{,}68$ & $0{,}48$ & $0{,}29$ & $0{,}20$ & $0{,}12$ \\
+  \hline
+\end{tabular}
+\caption{Part de l'écart courant à la moyenne transmise à la corrélation de pricing
+($\varphi = 0{,}993$).}
+\label{tab:w_dcc}
+\end{table}
+
+À un mois, la corrélation de pricing est presque la corrélation actuelle. À trois
+ans, elle n'en retient qu'un cinquième, alors qu'une EWMA ou une fenêtre glissante en
+transmettraient la totalité. Le DCC fournit ainsi, pour chaque maturité, une
+corrélation constante cohérente avec sa dynamique : c'est une structure par terme de
+la corrélation sous la probabilité historique.
+
+La simulation du modèle par Monte Carlo permet en outre d'obtenir la distribution de
+la corrélation moyenne $\bar\rho_H = H^{-1} \sum_h \rho_{t+h}$, et en particulier sa
+variance $\operatorname{Var}(\bar\rho_H)$. Celle-ci intervient dans le terme de
+convexité $\frac{1}{2}\, \partial^2 V / \partial \rho^2 \, \operatorname{Var}(\bar\rho_H)$,
+qui mesure l'erreur de prix induite par l'hypothèse de corrélation constante dans le
+pricer.
+
+\subsubsection{Le DCC comme cadre de test de la constance}
+
+Le DCC fournit un cadre naturel pour tester la constance de la corrélation, puisque
+le modèle CCC (corrélation conditionnelle constante, Bollerslev 1990) correspond à
+$\alpha = 0$. Le test du rapport de vraisemblance du CCC contre le DCC est cependant
+non standard : sous $H_0$, le paramètre $\beta$ n'est pas identifié et $\alpha$ se
+trouve au bord de l'espace des paramètres. La statistique ne suit pas une loi
+$\chi^2(2)$ et doit être évaluée à l'aide d'un mélange de lois du $\chi^2$, des bornes
+de Davies ou d'un bootstrap. Le test d'Engle--Sheppard
+(section~\ref{subsubsec:engle_sheppard}) contourne cette difficulté.
+
+\paragraph{Résultats sur LVMH/Hermès.}
+Sur les résidus GARCH de LVMH/Hermès, le rapport de vraisemblance vaut 443 pour le CCC
+contre le DCC et 383 pour le CCC contre l'EWMA : même avec une loi de référence
+non standard, la constance est nettement rejetée. Surtout, le DCC bat l'EWMA intégré
+($\alpha + \beta = 1$) avec un rapport de vraisemblance de 60 ($p \approx 10^{-14}$) :
+la corrélation conditionnelle est persistante \emph{mais revient à la moyenne}, avec
+$\alpha + \beta = 0{,}9915$, soit une demi-vie d'environ 80 jours ouvrés. Un test sans
+modèle le confirme : le test de Dickey--Fuller augmenté sur la transformée de Fisher
+de la corrélation glissante sur 63 jours rejette la racine unitaire ($p < 10^{-3}$).
+
+Le DCC étant stationnaire, il peut aussi servir d'hypothèse nulle à un test de Monte
+Carlo, sur le même principe que pour la corrélation constante : on simule 200
+trajectoires par panier avec le modèle estimé comme processus générateur des données,
+et on compare les statistiques observées à leur distribution simulée
+(section~\ref{subsubsec:dcc_resultats}).
+
+\subsection{Le modèle ADCC (Asymmetric DCC)}
+\label{subsec:adcc}
+
+\subsubsection{Motivation}
+
+Empiriquement, la corrélation entre actions augmente nettement plus après des baisses
+conjointes qu'après des hausses de même ampleur, et lors des krachs elle augmente
+fortement entre toutes les actions du marché. Le DCC ne peut pas capturer cet effet :
+le choc qui fait évoluer la corrélation entre $i$ et $j$ est le produit
+$\varepsilon_{i,t-1}\varepsilon_{j,t-1}$, identique pour deux baisses de $-3\sigma$ et
+deux hausses de $+3\sigma$.
+
+\subsubsection{Spécification}
+
+L'ADCC (Cappiello, Engle et Sheppard, 2006) ajoute un terme qui ne réagit qu'aux chocs
+négatifs. On note $n_t = \min(\varepsilon_t, 0)$, le minimum étant pris composante par
+composante, et :
+\begin{equation}
+  Q_t = (1 - \alpha - \beta)\, \bar Q - \gamma\, \bar N
+        + \alpha\, \varepsilon_{t-1} \varepsilon_{t-1}^{\top}
+        + \gamma\, n_{t-1} n_{t-1}^{\top} + \beta\, Q_{t-1},
+\end{equation}
+\begin{equation}
+  R_t = \operatorname{diag}(Q_t)^{-1/2}\, Q_t\, \operatorname{diag}(Q_t)^{-1/2},
+\end{equation}
+où $\bar Q = T^{-1}\sum_t \varepsilon_t \varepsilon_t^{\top}$ et
+$\bar N = T^{-1}\sum_t n_t n_t^{\top}$ sont fixées par targeting. Le DCC correspond
+au cas $\gamma = 0$.
+
+Le terme $-\gamma \bar N$ garantit que $\mathbb{E}[Q_t] = \bar Q$ : la composante
+asymétrique ne modifie pas le niveau de long terme des corrélations, mais les
+redistribue entre les états du marché. Une baisse conjointe des actions $i$ et $j$
+accroît $q_{ij,t}$ de $(\alpha + \gamma)\, \varepsilon_{i,t-1}\varepsilon_{j,t-1}$,
+contre $\alpha\, \varepsilon_{i,t-1}\varepsilon_{j,t-1}$ pour une hausse conjointe.
+
+\paragraph{Contraintes.}
+La positivité de la constante et la stationnarité du processus imposent
+\begin{equation}
+  \alpha + \beta + \delta \gamma < 1, \qquad \alpha, \beta, \gamma \ge 0,
+  \qquad \delta = \lambda_{\max}\!\big(\bar Q^{-1/2} \bar N \bar Q^{-1/2}\big),
+\end{equation}
+de sorte que la persistance effective des chocs de corrélation est
+$\alpha + \beta + \delta\gamma$ et non $\alpha + \beta$. Pour des chocs de loi
+symétrique, $\bar N \approx \bar Q / 2$ et donc $\delta \approx 1/2$ : la prévision
+\eqref{eq:dcc_average} est appliquée avec $\varphi = \alpha + \beta + \gamma/2$.
+
+\paragraph{Estimation.}
+L'estimation suit la procédure en deux étapes du DCC. Les volatilités sont estimées
+avec un GJR-GARCH, afin que l'effet de levier de la volatilité ne soit pas attribué à
+tort à la corrélation. Les paramètres $(\alpha, \beta, \gamma)$ sont ensuite obtenus
+en maximisant $\mathcal{L}_C$ sous la contrainte précédente.
+
+\paragraph{Test d'asymétrie.}
+L'hypothèse d'absence d'asymétrie $H_0 : \gamma = 0$ se teste par un rapport de
+vraisemblance entre l'ADCC et le DCC, estimés sur les mêmes résidus GJR. Le paramètre
+étant au bord de l'espace sous $H_0$, la statistique suit asymptotiquement le mélange
+$\frac{1}{2}\chi^2_0 + \frac{1}{2}\chi^2_1$, soit une valeur critique de $2{,}71$ au
+seuil de $5\,\%$.
+
+L'asymétrie est significative pour 16 paniers sur 20 (correction de
+Benjamini--Hochberg à $5\,\%$), avec une statistique médiane de $17{,}7$ et un
+paramètre médian $\gamma \approx 0{,}022$. Elle ne l'est pas pour L'Oréal/Danone,
+LVMH/Hermès, Sanofi/BNP et Schneider/Legrand. Pour LVMH/Hermès, les corrélations
+conditionnelles aux dépassements (Longin et Solnik, 2001) montrent d'ailleurs un excès
+de dépendance surtout du côté des hausses conjointes.
+
+\subsection{Copules}
+\label{subsec:copules}
+
+\subsubsection{Motivation}
+
+Le DCC et l'ADCC modélisent la dépendance au travers des produits croisés des résidus
+GARCH. Ces produits sont dominés par quelques rendements extrêmes, et l'hypothèse
+gaussienne sous-estime la fréquence des mouvements extrêmes conjoints. C'est
+précisément ce qui compte pour un Worst-of : le put \emph{down-and-in} est activé par
+la chute d'au moins une action, et plusieurs chutes simultanées sont plus probables
+que ne le prévoit une loi normale.
+
+\subsubsection{Spécification}
+
+Le théorème de Sklar permet de séparer les lois marginales de la structure de
+dépendance. On procède en trois étapes :
+\begin{enumerate}
+  \item on estime les marges GJR-GARCH et on récupère les résidus standardisés
+        $\varepsilon_{i,t}$ ;
+  \item on transforme ces résidus en rangs uniformes à l'aide de leur fonction de
+        répartition empirique, $u_{i,t} = \hat F_i(\varepsilon_{i,t})$, avec la
+        normalisation $n/(n+1)$ pour rester dans $]0;1[$ ;
+  \item on applique l'ADCC aux scores obtenus, et on estime ses paramètres par
+        maximum de vraisemblance de la copule :
+        \begin{itemize}
+          \item \textbf{copule gaussienne} : les scores sont
+                $z_{i,t} = \Phi^{-1}(u_{i,t})$ ;
+          \item \textbf{copule de Student} : les scores sont les quantiles d'une
+                loi de Student $t_\nu^{-1}(u_{i,t})$, réduits à une variance
+                unitaire, et le nombre de degrés de liberté $\nu$ est estimé
+                conjointement avec $(\alpha, \beta, \gamma)$.
+        \end{itemize}
+\end{enumerate}
+L'utilisation des rangs rend la dynamique de la corrélation robuste aux rendements
+extrêmes, qui ne pèsent plus que par leur rang.
+
+\paragraph{Dépendance de queue.}
+La copule de Student introduit une dépendance de queue, identique pour les deux
+queues :
+\begin{equation}
+  \lambda_L = 2\, t_{\nu+1}\!\left(-\sqrt{\frac{(\nu+1)(1-\rho)}{1+\rho}}\right),
+\end{equation}
+alors qu'elle est nulle pour la copule gaussienne : sous une copule de Student, la
+probabilité que deux actions subissent simultanément une chute extrême reste
+strictement positive, même au-delà de tout seuil.
+
+\paragraph{Résultats.}
+Le test du rapport de vraisemblance de la copule de Student contre la copule
+gaussienne ($H_0 : 1/\nu = 0$, même mélange de lois du $\chi^2$) rejette la copule
+gaussienne pour les 20 paniers, avec une statistique médiane de 163. Le nombre de
+degrés de liberté médian est $\nu \approx 7{,}9$ : les mouvements extrêmes conjoints
+sont nettement plus fréquents que sous une copule gaussienne. Sur LVMH/Hermès, une
+copule de Student statique estimée sur les rangs donne $\nu \approx 5$ et une
+dépendance de queue asymptotique de $0{,}29$, et reproduit bien mieux que la copule
+gaussienne la dépendance de queue empirique à 5 et 10\,\%.
+
+\subsection{Évaluation des modèles DCC}
+\label{subsec:dcc_evaluation}
+
+\subsubsection{Modèles comparés}
+
+Les cinq modèles suivants sont évalués selon le protocole de la
+section~\ref{sec:protocole}, et comparés à la constante historique et à l'EWMA sur les
+mêmes fenêtres :
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lll}
+  \hline
+  Modèle & Marges & Dépendance \\
+  \hline
+  DCC-GARCH                   & GARCH(1,1)-t           & DCC, quasi-vraisemblance gaussienne \\
+  DCC-GJR                     & GJR-GARCH-t            & DCC \\
+  ADCC-GJR                    & GJR-GARCH-t            & ADCC \\
+  ADCC-GJR, copule gaussienne & GJR + rangs empiriques & ADCC sur scores normaux \\
+  ADCC-GJR, copule de Student & GJR + rangs empiriques & ADCC sur scores de Student \\
+  \hline
+\end{tabular}
+\caption{Modèles de la famille DCC.}
+\label{tab:modeles_dcc}
+\end{table}
+
+Hors échantillon, les marges, les distributions empiriques et les paramètres de
+l'(A)DCC sont ré-estimés chaque année sur le passé uniquement, le filtre étant
+prolongé avec ces paramètres jusqu'à la ré-estimation suivante.
+
+\subsubsection{Résultats}
+\label{subsubsec:dcc_resultats}
+
+\paragraph{RMSE hors échantillon.}
+Le tableau~\ref{tab:rmse_dcc} et la figure~\ref{fig:dcc_rmse} donnent les RMSE
+médianes hors échantillon de tous les modèles, sur les mêmes fenêtres.
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lcccccccc}
+    \hline
+    Modèle & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    Constante                  & 0,247 & 0,202 & 0,186 & 0,163 & 0,151 & 0,145 & 0,143 & 0,142 \\
+    EWMA                       & \textbf{0,225} & \textbf{0,182} & \textbf{0,169} & 0,156 & 0,148 & 0,144 & 0,141 & 0,148 \\
+    DCC-GARCH                  & 0,232 & 0,190 & 0,178 & 0,163 & 0,153 & 0,148 & 0,151 & 0,144 \\
+    DCC-GJR                    & 0,234 & 0,193 & 0,179 & 0,167 & 0,160 & 0,153 & 0,153 & 0,146 \\
+    ADCC-GJR                   & 0,238 & 0,198 & 0,186 & 0,171 & 0,160 & 0,159 & 0,155 & 0,146 \\
+    ADCC, copule gaussienne    & 0,227 & 0,186 & 0,170 & \textbf{0,154} & \textbf{0,142} & \textbf{0,137} & \textbf{0,140} & \textbf{0,137} \\
+    ADCC, copule de Student    & 0,229 & 0,187 & 0,171 & 0,157 & 0,144 & 0,140 & 0,144 & 0,140 \\
+    \hline
+    Plancher de bruit          & 0,195 & 0,141 & 0,117 & 0,087 & 0,064 & 0,048 & 0,041 & 0,034 \\
+    \hline
+    \multicolumn{9}{l}{\emph{Excès de RMSE médian}} \\
+    Constante                  & 0,145 & 0,143 & 0,144 & 0,135 & 0,137 & 0,137 & 0,137 & 0,136 \\
+    DCC-GARCH                  & 0,129 & 0,131 & 0,133 & 0,135 & 0,139 & 0,140 & 0,144 & 0,139 \\
+    ADCC, copule gaussienne    & 0,120 & 0,123 & 0,125 & 0,124 & 0,127 & 0,128 & 0,134 & 0,131 \\
+    \hline
+    \multicolumn{9}{l}{\emph{Nombre de paniers (sur 20) où la RMSE est inférieure à celle de la constante}} \\
+    DCC-GARCH                  & 13 & 14 & 13 & 13 & 12 & 9  & 7  & 3 \\
+    ADCC, copule gaussienne    & 18 & 18 & 18 & 16 & 16 & 14 & 12 & 10 \\
+    \hline
+  \end{tabular}
+  \caption{RMSE médiane hors échantillon sur les 20 paniers (en gras : la plus faible
+  à chaque horizon), excès de RMSE médian et nombre de paniers où le modèle fait mieux
+  que la constante. Niveau de long terme $\bar Q$ : moyenne de tout le passé.}
+  \label{tab:rmse_dcc}
+\end{table}
+
+L'intervalle interquartile de la RMSE sur les 20 paniers mesure la dispersion des
+résultats : à 1 an, $[0{,}139 ; 0{,}188]$ pour la constante et $[0{,}128 ; 0{,}163]$
+pour l'ADCC sur copule gaussienne ; à 5 ans, $[0{,}091 ; 0{,}156]$ et
+$[0{,}107 ; 0{,}159]$.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/dcc_rmse.png}
+  \caption{RMSE médiane hors échantillon de la constante, de l'EWMA et du DCC-GARCH
+  (à gauche) et ratio médian de RMSE de chaque extension du DCC au DCC-GARCH
+  (à droite).}
+  \label{fig:dcc_rmse}
+\end{figure}
+
+\paragraph{Diebold--Mariano.}
+Le tableau~\ref{tab:dm_dcc} compte, pour chaque modèle, les paniers où il est
+significativement meilleur ou moins bon que la constante.
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lcccccccc}
+    \hline
+    Modèle & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    EWMA                     & 11/0 & 8/0  & 5/0  & 5/0 & 1/1 & 0/2 & 0/2 & 0/4 \\
+    DCC-GARCH                & 9/2  & 9/2  & 10/2 & 4/3 & 0/2 & 0/3 & 0/7 & 0/7 \\
+    DCC-GJR                  & 10/3 & 10/5 & 8/4  & 4/5 & 0/4 & 0/6 & 0/7 & 0/7 \\
+    ADCC-GJR                 & 8/2  & 7/3  & 5/3  & 2/3 & 0/4 & 0/6 & 0/7 & 0/7 \\
+    ADCC, copule gaussienne  & 12/1 & 11/1 & 10/1 & 6/1 & 0/0 & 0/0 & 0/0 & 1/3 \\
+    ADCC, copule de Student  & 13/1 & 11/1 & 10/1 & 7/2 & 1/2 & 0/3 & 0/4 & 0/4 \\
+    \hline
+  \end{tabular}
+  \caption{Nombre de paniers (sur 20) où le modèle est significativement meilleur /
+  significativement moins bon que la constante (Benjamini--Hochberg, $5\,\%$).}
+  \label{tab:dm_dcc}
+\end{table}
+
+Chaque extension est aussi comparée au modèle qu'elle étend. Les principaux
+enseignements sont les suivants :
+\begin{itemize}
+  \item \textbf{DCC-GARCH} : il bat la constante jusqu'à 3 mois (9 à 10 paniers),
+        mais pas l'EWMA, contre lequel il est significativement moins bon pour 3 à
+        4 paniers jusqu'à 6 mois. Au-delà de 2 ans, il est moins bon que la constante
+        pour 7 paniers. Son retour à la moyenne n'aide pas aux horizons longs, car le
+        niveau $\bar R$ vers lequel il revient est lui-même une moyenne historique
+        de tout le passé.
+  \item \textbf{Marges GJR} : elles dégradent la prévision par rapport au DCC-GARCH,
+        significativement pour 7 à 10 paniers selon l'horizon (et significativement
+        meilleures pour au plus un panier).
+  \item \textbf{ADCC} : il n'apporte rien par rapport au DCC-GJR (aucune différence
+        significative, sauf un panier à 1 an). L'asymétrie améliore l'ajustement de
+        la dynamique quotidienne, mais pas la prévision de la corrélation moyenne sur
+        plusieurs mois.
+  \item \textbf{Copule gaussienne} : c'est la seule extension qui améliore la
+        prévision. Elle est significativement meilleure que l'ADCC sur résidus GJR
+        pour 9 à 15 paniers à chaque horizon, et a la RMSE médiane la plus faible à
+        partir de 6 mois ($0{,}142$ à 1 an, contre $0{,}151$ pour la constante et
+        $0{,}148$ pour l'EWMA). Elle n'est jamais significativement moins bonne que la
+        constante jusqu'à 3 ans.
+  \item \textbf{Copule de Student} : elle prévoit un peu moins bien que la copule
+        gaussienne (significativement pour 5 à 9 paniers). Son paramètre de
+        corrélation est celui des scores de Student, et non la corrélation de
+        Pearson des rendements que l'on cherche à prévoir.
+\end{itemize}
+
+\paragraph{Erreur résiduelle.}
+Quel que soit le modèle, l'excès de RMSE reste entre $0{,}12$ et $0{,}15$. Le meilleur
+modèle retire environ $0{,}01$ à $0{,}03$ aux $0{,}14$ de la constante aux horizons
+courts, et presque rien au-delà de 2 ans.
+
+\paragraph{Mincer--Zarnowitz.}
+Le tableau~\ref{tab:mz_dcc} donne la pente médiane de la régression de
+Mincer--Zarnowitz de chaque modèle.
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lcccccccc}
+    \hline
+    Modèle & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    EWMA                     & 0,65 & 0,63 & 0,62 & 0,58 & 0,47 & 0,35 & 0,30 & 0,22 \\
+    DCC-GARCH                & 0,72 & 0,72 & 0,73 & 0,68 & 0,39 & 0,28 & 0,21 & 0,16 \\
+    DCC-GJR                  & 0,73 & 0,72 & 0,73 & 0,71 & 0,32 & 0,26 & 0,15 & 0,17 \\
+    ADCC-GJR                 & 0,74 & 0,73 & 0,73 & 0,65 & 0,34 & 0,27 & 0,12 & 0,17 \\
+    ADCC, copule gaussienne  & 0,85 & 0,76 & 0,78 & 0,73 & 0,63 & 0,32 & 0,24 & 0,15 \\
+    ADCC, copule de Student  & 0,86 & 0,80 & 0,81 & 0,75 & 0,47 & 0,28 & 0,21 & 0,13 \\
+    \hline
+  \end{tabular}
+  \caption{Pente médiane $b$ de la régression de Mincer--Zarnowitz ($b = 1$ pour une
+  prévision bien calibrée).}
+  \label{tab:mz_dcc}
+\end{table}
+
+La pente est meilleure que celle de l'EWMA aux horizons courts ($0{,}72$ à $0{,}86$ à
+1 mois, contre $0{,}65$), ce qui confirme l'intérêt du retour à la moyenne. Elle chute
+en revanche à $0{,}13$--$0{,}17$ à 5 ans pour tous les modèles : aucun ne parvient à
+anticiper les déplacements lents du niveau de la corrélation. La constante médiane $a$
+monte symétriquement de $0{,}07$--$0{,}17$ à 1 mois à $0{,}63$--$0{,}71$ à 5 ans, et
+l'hypothèse $(a,b) = (0,1)$ est rejetée pour 8 à 15 paniers à 1 mois et pour 19 paniers
+sur 20 à 5 ans.
+
+\paragraph{Test de Monte Carlo.}
+Avec le modèle estimé comme hypothèse nulle, aucun modèle (A)DCC n'est rejeté par le
+test sur la RMSE, sauf la copule gaussienne à 1 mois pour 4 paniers. Le test de
+Fisher entre corrélations réalisées et prévues sur des fenêtres disjointes ne rejette
+le DCC qu'à 1 et 2 mois, pour 5 à 7 paniers. La variabilité observée de la corrélation
+réalisée est donc compatible avec la dynamique de ces modèles.
+\begin{itemize}
+  \item La \textbf{copule gaussienne} est rejetée par le test de Fisher pour
+        20 paniers sur 20 à 1 et 2 mois : avec des queues jointes gaussiennes, elle
+        sous-estime le bruit d'une corrélation réalisée sur un mois.
+  \item La \textbf{copule de Student} n'est jamais rejetée aux horizons courts, et
+        sa RMSE observée vaut $0{,}83$ à $0{,}96$ fois sa médiane simulée. C'est le
+        seul modèle qui reproduit à la fois le niveau et la dispersion des
+        corrélations réalisées.
+  \item Aux horizons longs, la RMSE observée des DCC et ADCC sur résidus GARCH vaut
+        $1{,}12$ à $1{,}14$ fois sa médiane simulée à 2 ans, et $1{,}30$ à $1{,}45$ fois
+        à 5 ans. Le test n'a pas la puissance de rejeter (environ 4 fenêtres
+        indépendantes), mais l'écart va dans le sens d'un niveau de long terme mal
+        spécifié : la corrélation réalisée s'éloigne durablement de la moyenne de
+        tout le passé plus que ne le prévoit le modèle.
+\end{itemize}
+
+\subsubsection{Conclusion sur la famille DCC}
+
+Chaque extension ajuste mieux les données quotidiennes (rapports de vraisemblance),
+mais la plupart ne prévoient pas mieux la corrélation sur la durée de vie du produit.
+Pour le \textbf{niveau} de corrélation, l'ADCC sur copule gaussienne est la meilleure
+prévision : il fait mieux que la constante jusqu'à 6 mois et n'est jamais
+significativement moins bon jusqu'à 3 ans, mais son gain reste faible devant
+l'incertitude résiduelle. Pour la \textbf{loi jointe} des mouvements, qui détermine la
+valeur d'un Worst-of au-delà de la seule corrélation, la copule de Student est
+nettement préférée. Une combinaison naturelle consiste donc à prendre le niveau de
+corrélation de l'ADCC sur copule gaussienne et la dépendance de queue d'une copule de
+Student avec $\nu \approx 8$.
+
+Le point faible commun aux cinq modèles est le niveau de long terme $\bar Q$. Avec la
+persistance estimée ($\varphi \approx 0{,}99$, tableau~\ref{tab:w_dcc}), la prévision à
+3 ans ne retient que 17 à 20\,\% de l'écart courant à la moyenne : elle est donc presque
+entièrement déterminée par $\bar R$, c'est-à-dire par la corrélation moyenne de tout le
+passé. La section suivante remplace cette moyenne par une moyenne mobile.
+
+\clearpage
+
+\subsection{(A)DCC à niveau de long terme mobile}
+\label{subsec:cible_mobile}
+
+Le modèle de cette section est implémenté dans \texttt{dcc\_correlation.py} (argument
+\texttt{qbar\_window}) et évalué dans les sections 9 et 10 du notebook
+\texttt{dcc\_correlation.ipynb}.
+
+\subsubsection{Motivation}
+
+Dans l'(A)DCC, la cible $\bar Q$ est la moyenne de $z_t z_t^{\top}$ sur tout
+l'échantillon d'estimation. Hors échantillon, cet échantillon s'allonge à chaque
+ré-estimation : en 2026, une observation de 2005 pèse autant qu'une observation de la
+veille. La figure~\ref{fig:cible_niveau} montre que ce niveau suit mal la corrélation
+des paniers dont le niveau dérive : pour Total/Air Liquide, la corrélation des scores
+sur les 3 dernières années passe d'environ $0{,}7$ en 2012--2013 à $0{,}15$ en 2026,
+alors que la moyenne de tout le passé est encore d'environ $0{,}5$. Comme la prévision à
+3 ans revient pour 80\,\% vers ce niveau, l'erreur se transmet presque intégralement au
+prix.
+
+Deux remèdes sont possibles : une fenêtre plate de $L$ jours, qui reproduit la pratique
+des corrélations glissantes mais hérite de leur effet fantôme
+(section~\ref{subsec:rolling}), ou des poids exponentiellement décroissants
+(figure~\ref{fig:cible_poids}).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\textwidth]{figures/cible_poids.png}
+  \caption{Poids d'une observation dans le niveau de long terme selon son âge : moyenne
+  de tout le passé (ici 15 ans d'historique), fenêtre plate de 3 ans, poids
+  exponentiels de demi-vie un an.}
+  \label{fig:cible_poids}
+\end{figure}
+
+\subsubsection{Spécification}
+
+On note $z_t \in \mathbb{R}^N$ les chocs qui pilotent la corrélation : les résidus
+standardisés GARCH ou GJR, ou les scores de la copule
+(section~\ref{subsec:copules}), et $n_t = \min(z_t, 0)$ composante par composante.
+
+\begin{definition}[Niveau de long terme mobile]
+\label{def:cible}
+Soit une suite de poids $\omega_{t,u} \ge 0$, $0 \le u < t$, telle que
+$\sum_{u<t} \omega_{t,u} = 1$. Le niveau de long terme mobile à la date $t$ est le
+couple
+\begin{equation}
+  \bar Q_t = \sum_{u=0}^{t-1} \omega_{t,u}\, z_u z_u^{\top}, \qquad
+  \bar N_t = \sum_{u=0}^{t-1} \omega_{t,u}\, n_u n_u^{\top}.
+\end{equation}
+On considère deux familles de poids :
+\begin{itemize}
+  \item \textbf{fenêtre plate} de longueur $L$ :
+        $\omega_{t,u} = \mathds{1}_{\{u \ge t-L\}} / \min(t, L)$ ;
+  \item \textbf{poids exponentiels} de demi-vie $h$ jours :
+        \begin{equation}
+          \omega_{t,u} = \frac{\lambda^{t-1-u}}{W_t}, \qquad
+          W_t = \sum_{k=0}^{t-1} \lambda^{k} = \frac{1-\lambda^{t}}{1-\lambda},
+          \qquad \lambda = 2^{-1/h}.
+        \end{equation}
+\end{itemize}
+Pendant les $t_0 = 63$ premiers jours, $\bar Q_t$ et $\bar N_t$ sont fixés à la moyenne
+des $t_0$ premières observations, comme l'initialisation de l'EWMA
+(section~\ref{subsec:ewma}) ; aucune prévision n'est faite sur cette période.
+\end{definition}
+
+\begin{definition}[(A)DCC à niveau de long terme mobile]
+\label{def:adcc_mobile}
+Pour des paramètres $\alpha, \beta, \gamma \ge 0$ avec $\alpha + \beta < 1$,
+\begin{align}
+  Q_t &= (1 - \alpha - \beta)\, \bar Q_t - \gamma\, \bar N_t
+        + \alpha\, z_{t-1} z_{t-1}^{\top} + \gamma\, n_{t-1} n_{t-1}^{\top}
+        + \beta\, Q_{t-1}, \\
+  R_t &= \operatorname{diag}(Q_t)^{-1/2}\, Q_t\, \operatorname{diag}(Q_t)^{-1/2},
+\end{align}
+avec $Q_0 = \bar Q_{0}$. Le DCC correspond à $\gamma = 0$. À la date $t$, la prévision de
+la corrélation moyenne sur $[t, t+H)$ est
+\begin{equation}
+  \bar\rho_{ij}(t, H) = \bar r_{ij,t} + w(H)\, \big(\rho_{ij,t} - \bar r_{ij,t}\big),
+  \qquad \bar r_{ij,t} = \frac{\bar q_{ij,t}}{\sqrt{\bar q_{ii,t}\, \bar q_{jj,t}}},
+  \qquad w(H) = \frac{1-\varphi^H}{H(1-\varphi)},
+  \label{eq:prevision_mobile}
+\end{equation}
+où $\varphi = \alpha + \beta + \gamma/2$ et où $\rho_{ij,t}$ et $\bar q_{ij,t}$ sont
+construits avec les chocs jusqu'à $t-1$.
+\end{definition}
+
+$\bar Q_t$ et $\bar N_t$ ne dépendent que du passé : la prévision n'utilise aucune
+information postérieure à $t$. Le modèle à cible fixe des sections précédentes
+correspond au cas limite décrit par la proposition~\ref{prop:limites}, à ceci près que
+sa cible n'est mise à jour qu'à chaque ré-estimation annuelle, et non chaque jour.
+
+\begin{proposition}[Récurrence]
+\label{prop:recurrence}
+Avec les poids exponentiels, pour tout $t \ge 1$,
+\begin{equation}
+  \bar Q_{t+1} = (1 - \kappa_{t+1})\, \bar Q_t + \kappa_{t+1}\, z_t z_t^{\top},
+  \qquad \kappa_{t+1} = \frac{1}{W_{t+1}} = \frac{1-\lambda}{1-\lambda^{t+1}}
+  \;\xrightarrow[t \to \infty]{}\; 1 - \lambda,
+\end{equation}
+et de même pour $\bar N_t$ avec $n_t$. Le niveau de long terme est donc lui-même un EWMA
+des produits croisés, de vitesse $1-\lambda$ ($2{,}75 \times 10^{-3}$ pour $h = 252$).
+\end{proposition}
+
+\begin{proof}
+Posons $S_t = \sum_{u=0}^{t-1} \lambda^{t-1-u} z_u z_u^{\top}$, de sorte que
+$\bar Q_t = S_t / W_t$. En isolant le terme $u = t$,
+$S_{t+1} = \lambda S_t + z_t z_t^{\top}$, et de même $W_{t+1} = \lambda W_t + 1$. Donc
+\begin{equation*}
+  \bar Q_{t+1} = \frac{\lambda W_t\, \bar Q_t + z_t z_t^{\top}}{W_{t+1}}
+  = \frac{(W_{t+1} - 1)\, \bar Q_t + z_t z_t^{\top}}{W_{t+1}}
+  = \Big(1 - \frac{1}{W_{t+1}}\Big) \bar Q_t + \frac{1}{W_{t+1}}\, z_t z_t^{\top}.
+\end{equation*}
+Enfin $W_{t+1} = (1-\lambda^{t+1})/(1-\lambda) \to 1/(1-\lambda)$ car $0 < \lambda < 1$.
+\end{proof}
+
+Le modèle a ainsi deux vitesses : un EWMA lent pour le niveau de long terme (demi-vie
+$h$, ici un an) et un DCC rapide autour de ce niveau (demi-vie
+$\ln 2 / (-\ln \varphi)$, une vingtaine de jours une fois estimé,
+tableau~\ref{tab:param_mobile}). C'est la structure des modèles à composantes de la
+volatilité (Engle et Lee, 1999) et du DCC-MIDAS (Colacito, Engle et Ghysels, 2011),
+avec un niveau lent qui reste un simple moment empirique, ce qui conserve le
+\emph{correlation targeting} et n'ajoute aucun paramètre à estimer.
+
+\begin{proposition}[Cas limites]
+\label{prop:limites}
+À $t$ fixé, lorsque $h \to \infty$ ($\lambda \to 1$), $\bar Q_t$ tend vers la moyenne
+de tout le passé $t^{-1}\sum_{u<t} z_u z_u^{\top}$ : le modèle tend vers l'(A)DCC dont
+la cible est la moyenne de tout l'historique disponible en $t$. Lorsque $h \to 0$
+($\lambda \to 0$), $\bar Q_t \to z_{t-1} z_{t-1}^{\top}$. Avec la fenêtre plate,
+$L \ge t$ redonne la moyenne de tout le passé.
+\end{proposition}
+
+\begin{proof}
+Pour $\lambda \to 1$, chaque poids $\lambda^{t-1-u}$ tend vers 1 et $W_t \to t$, donc
+$\omega_{t,u} \to 1/t$. Pour $\lambda \to 0$, $\lambda^{t-1-u} \to \mathds{1}_{\{u = t-1\}}$
+et $W_t \to 1$. Pour la fenêtre plate, $L \ge t$ donne $\mathds{1}_{\{u \ge t-L\}} = 1$ et
+$\min(t, L) = t$.
+\end{proof}
+
+\begin{proposition}[Matrices de corrélation valides]
+\label{prop:positivite}
+Supposons $Q_0$ définie positive, $\beta > 0$, et $\bar Q_t$ définie positive pour tout
+$t$. Notons $\delta_t = \lambda_{\max}\big(\bar Q_t^{-1/2}\, \bar N_t\, \bar Q_t^{-1/2}\big)$.
+Si
+\begin{equation}
+  \alpha + \beta + \gamma\, \delta_t \le 1 \qquad \text{pour tout } t,
+  \label{eq:contrainte_mobile}
+\end{equation}
+alors $Q_t$ est définie positive pour tout $t$, et $R_t$ est une matrice de corrélation
+définie positive.
+\end{proposition}
+
+\begin{proof}
+Notons $C_t = (1-\alpha-\beta)\, \bar Q_t - \gamma\, \bar N_t$ la constante de la
+récurrence. Par congruence,
+$\bar Q_t^{-1/2} C_t \bar Q_t^{-1/2} = (1-\alpha-\beta)\, I - \gamma\,
+\bar Q_t^{-1/2} \bar N_t \bar Q_t^{-1/2}$, dont la plus petite valeur propre est
+$1 - \alpha - \beta - \gamma\, \delta_t \ge 0$ sous~\eqref{eq:contrainte_mobile} : $C_t$
+est semi-définie positive. Par récurrence, si $Q_{t-1}$ est définie positive,
+$Q_t = C_t + \alpha\, z_{t-1} z_{t-1}^{\top} + \gamma\, n_{t-1} n_{t-1}^{\top} + \beta Q_{t-1}$
+est la somme de trois matrices semi-définies positives et d'une matrice définie positive
+($\beta > 0$) : elle est définie positive. Ses éléments diagonaux sont donc strictement
+positifs et $R_t = D Q_t D$, avec $D = \operatorname{diag}(Q_t)^{-1/2}$ inversible, est
+définie positive, de diagonale unité.
+\end{proof}
+
+Avec une cible fixe, la contrainte~\eqref{eq:contrainte_mobile} est celle de Cappiello,
+Engle et Sheppard (2006). Avec une cible mobile, $\delta_t$ varie : l'estimation la
+vérifie le long du chemin de $(\bar Q_t, \bar N_t)$, tous les 21 jours, et dans les
+simulations de Monte Carlo la constante $C_t$ est projetée sur les matrices
+semi-définies positives lorsqu'un chemin simulé la viole. Pour le DCC ($\gamma = 0$),
+la condition se réduit à $\alpha + \beta \le 1$.
+
+\begin{proposition}[Dérive du niveau de long terme pendant la vie du produit]
+\label{prop:derive}
+Considérons les poids exponentiels en régime établi ($\kappa_t = 1-\lambda$) et
+l'approximation d'Engle et Sheppard (2001) qui confond $Q$ et $R$ dans les espérances :
+$\mathbb{E}_t[z_k z_k^{\top}] = \mathbb{E}_t[Q_k]$ et, pour l'ADCC,
+$\mathbb{E}_t[n_k n_k^{\top}] = \tfrac12 \mathbb{E}_t[Q_k]$, $\bar N_k = \tfrac12 \bar Q_k$.
+Notons $d_t = Q_t - \bar Q_t$ l'écart courant. Alors, pour $k \ge 0$,
+\begin{equation}
+  \mathbb{E}_t[Q_{t+k}] = \bar Q_t + \big[\theta + (1-\theta)\, (\varphi\lambda)^k\big]\, d_t,
+  \qquad \theta = \frac{1-\lambda}{1-\varphi\lambda},
+\end{equation}
+et la prévision moyenne sur $[t, t+H)$ est
+$\bar Q_t + w^{*}(H)\, d_t$, avec
+\begin{equation}
+  w^{*}(H) = \theta + (1 - \theta)\, \frac{1 - (\varphi\lambda)^H}{H\,(1 - \varphi\lambda)}.
+  \label{eq:w_star}
+\end{equation}
+La prévision~\eqref{eq:prevision_mobile}, qui gèle le niveau de long terme à sa valeur
+en $t$, utilise $w(H)$ au lieu de $w^{*}(H)$. On a $w^{*}(H) \ge w(H)$, et
+$w^{*}(H) \to \theta > 0$ lorsque $H \to \infty$ alors que $w(H) \to 0$.
+\end{proposition}
+
+\begin{proof}
+Notons $m_k = \mathbb{E}_t[Q_{t+k}]$ et $\bar m_k = \mathbb{E}_t[\bar Q_{t+k}]$. En prenant
+l'espérance de la récurrence de la définition~\ref{def:adcc_mobile} sous les
+approximations de l'énoncé,
+$m_{k+1} = (1-\alpha-\beta-\gamma/2)\, \bar m_{k+1} + (\alpha+\beta+\gamma/2)\, m_k
+= (1-\varphi)\, \bar m_{k+1} + \varphi\, m_k$, et la proposition~\ref{prop:recurrence}
+donne $\bar m_{k+1} = \lambda\, \bar m_k + (1-\lambda)\, m_k$. L'écart
+$e_k = m_k - \bar m_k$ vérifie donc
+\begin{equation*}
+  e_{k+1} = \varphi\, (m_k - \bar m_{k+1})
+  = \varphi\, \big(m_k - \lambda \bar m_k - (1-\lambda)\, m_k\big)
+  = \varphi\lambda\, e_k,
+\end{equation*}
+soit $e_k = (\varphi\lambda)^k d_t$, et
+$\bar m_k = \bar Q_t + (1-\lambda) \sum_{j<k} e_j
+= \bar Q_t + \theta\, \big(1 - (\varphi\lambda)^k\big)\, d_t$. En sommant,
+$m_k = \bar m_k + e_k = \bar Q_t + \big[\theta + (1-\theta)(\varphi\lambda)^k\big] d_t$.
+La moyenne de $(\varphi\lambda)^k$ sur $k = 0, \dots, H-1$ vaut
+$(1-(\varphi\lambda)^H) / (H(1-\varphi\lambda))$, d'où~\eqref{eq:w_star}. Enfin
+$w^{*}(H) - w(H) = \frac1H \sum_{k<H} \big[\theta + (1-\theta)(\varphi\lambda)^k - \varphi^k\big]$,
+et chaque terme est positif. En effet, posons
+$g_k = \theta + (1-\theta)(\varphi\lambda)^k$ et $b_k = \theta\,(1-(\varphi\lambda)^k) \ge 0$,
+de sorte que $m_k = \bar Q_t + g_k d_t$ et $\bar m_k = \bar Q_t + b_k d_t$. La relation
+$m_{k+1} = (1-\varphi)\, \bar m_{k+1} + \varphi\, m_k$ donne
+$g_{k+1} = (1-\varphi)\, b_{k+1} + \varphi\, g_k \ge \varphi\, g_k$, et comme $g_0 = 1$,
+on obtient par récurrence $g_k \ge \varphi^k$.
+\end{proof}
+
+Le tableau~\ref{tab:w_star} donne les deux poids pour les paramètres médians de l'ADCC
+sur copule gaussienne ($\varphi = 0{,}968$, $h = 252$, d'où $\theta = 0{,}080$). Les
+écarts sont négligeables jusqu'à 3 mois et atteignent un facteur 4 à 5 ans : avec la
+dérive, la prévision à 5 ans garde 10\,\% de l'écart courant au lieu de 2,5\,\%.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcccccccc}
+  \hline
+  Horizon & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+  \hline
+  $w(H)$, niveau gelé           & 0,739 & 0,558 & 0,436 & 0,247 & 0,126 & 0,063 & 0,042 & 0,025 \\
+  $w^{*}(H)$, niveau qui dérive & 0,744 & 0,572 & 0,459 & 0,291 & 0,187 & 0,133 & 0,116 & 0,101 \\
+  \hline
+\end{tabular}
+\caption{Part de l'écart courant transmise à la prévision ($\varphi = 0{,}968$,
+demi-vie du niveau de long terme d'un an).}
+\label{tab:w_star}
+\end{table}
+
+\paragraph{Test empirique de la correction.}
+À partir des prévisions hors échantillon à 1 et 2 mois et du $\varphi$ estimé en vigueur,
+on reconstitue exactement $\rho_{ij,t}$ et $\bar r_{ij,t}$ à chaque date (erreur de
+reconstruction inférieure à $10^{-14}$), puis on remplace $w(H)$ par $w^{*}(H)$. Le ratio
+médian des RMSE est compris entre $1{,}000$ et $1{,}004$ pour les cinq modèles et les
+huit horizons, et la prévision corrigée est significativement moins bonne pour 0 à
+4 paniers (jamais significativement meilleure, sauf un panier à 5 ans). La correction
+est exacte dans le modèle linéarisé mais n'aide pas en pratique : la pente de
+Mincer--Zarnowitz inférieure à 1 montre que la prévision sur-réagit déjà à l'écart
+courant, et la dérive lui donne plus de poids. Nous conservons donc la
+prévision~\eqref{eq:prevision_mobile}.
+
+\subsubsection{Choix de la fenêtre et de la demi-vie}
+
+Nous évaluons trois niveaux de long terme mobiles : une fenêtre plate de 3 ans
+($L = 756$) et des poids exponentiels de demi-vie 1 an ($h = 252$) et 2 ans ($h = 504$).
+À âge moyen égal, les deux familles sont comparables :
+\begin{itemize}
+  \item âge moyen d'une observation : $(L-1)/2 = 377{,}5$ jours pour la fenêtre de
+        3 ans, $\lambda/(1-\lambda) = 363$ jours pour $h = 252$ (environ $h/\ln 2$), et
+        727 jours pour $h = 504$ ;
+  \item poids des observations de plus de $A$ jours : nul au-delà de $L$ pour la fenêtre
+        plate, $\lambda^{A} = 2^{-A/h}$ pour les poids exponentiels, soit $12{,}5\,\%$
+        au-delà de 3 ans et $3{,}1\,\%$ au-delà de 5 ans pour $h = 252$.
+\end{itemize}
+La demi-vie d'un an est donc la version sans effet fantôme de la fenêtre de 3 ans. Les
+paramètres $(\alpha, \beta, \gamma, \nu)$ sont ré-estimés chaque année par maximum de
+vraisemblance, la cible mobile étant intégrée à la récurrence ; $L$ et $h$ ne sont pas
+estimés.
+
+\subsubsection{Paramètres estimés}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llccccc}
+  \hline
+  Modèle & Niveau de long terme & $\alpha$ & $\gamma$ & $\beta$ & $\varphi$ & Demi-vie (jours) \\
+  \hline
+  DCC-GARCH               & tout le passé      & 0,013 & --    & 0,979 & 0,993 & 102 \\
+                          & 3 ans plats        & 0,019 & --    & 0,966 & 0,986 & 49 \\
+                          & demi-vie 1 an      & 0,031 & --    & 0,932 & 0,959 & 16 \\
+                          & demi-vie 2 ans     & 0,021 & --    & 0,961 & 0,984 & 42 \\
+  \hline
+  ADCC, copule gaussienne & tout le passé      & 0,014 & 0,029 & 0,965 & 0,992 & 87 \\
+                          & 3 ans plats        & 0,014 & 0,039 & 0,945 & 0,979 & 32 \\
+                          & demi-vie 1 an      & 0,015 & 0,044 & 0,924 & 0,968 & 22 \\
+                          & demi-vie 2 ans     & 0,014 & 0,040 & 0,938 & 0,975 & 27 \\
+  \hline
+  ADCC, copule de Student & tout le passé      & 0,016 & 0,022 & 0,969 & 0,995 & 130 \\
+                          & demi-vie 1 an      & 0,016 & 0,044 & 0,928 & 0,968 & 21 \\
+  \hline
+\end{tabular}
+\caption{Paramètres médians sur les 20 paniers (estimation sur tout l'historique).
+$\nu \approx 8$ pour la copule de Student quel que soit le niveau de long terme.}
+\label{tab:param_mobile}
+\end{table}
+
+Quand le niveau de long terme suit les déplacements lents de la corrélation, la
+persistance estimée baisse : la demi-vie d'un choc passe de 78 à 130 jours avec la
+moyenne de tout le passé à 15 à 22 jours avec une demi-vie d'un an. Avec une cible fixe,
+$\beta$ devait absorber à la fois les chocs transitoires et les déplacements du niveau ;
+la cible mobile prend en charge les seconds. Le paramètre d'asymétrie $\gamma$ augmente
+($0{,}044$ contre $0{,}029$ pour la copule gaussienne), et l'asymétrie reste significative
+pour 17 paniers sur 20 (contre 16 avec la cible fixe, rapport de vraisemblance médian de
+$23{,}9$ contre $17{,}7$). La log-vraisemblance dans l'échantillon augmente en médiane de
+8 à 12 points selon le modèle, et pour 12 à 17 paniers sur 20 ; les deux modèles n'étant
+pas emboîtés, ce gain n'est pas testé formellement.
+
+\subsubsection{Résultats hors échantillon}
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lcccccccc}
+    \hline
+    Modèle & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    Constante (fenêtre croissante) & 0,247 & 0,202 & 0,186 & 0,163 & 0,151 & 0,145 & 0,143 & 0,142 \\
+    EWMA                           & 0,225 & 0,182 & 0,169 & 0,156 & 0,148 & 0,144 & 0,141 & 0,148 \\
+    Historique 3 ans               & 0,235 & 0,189 & 0,174 & 0,157 & 0,142 & 0,136 & 0,122 & 0,123 \\
+    \hline
+    \multicolumn{9}{l}{\emph{Niveau de long terme exponentiel, demi-vie 1 an}} \\
+    DCC-GARCH                      & 0,223 & 0,180 & 0,163 & 0,149 & 0,136 & 0,123 & 0,122 & 0,121 \\
+    DCC-GJR                        & 0,223 & 0,180 & 0,164 & 0,148 & 0,136 & 0,126 & 0,123 & 0,121 \\
+    ADCC-GJR                       & 0,223 & 0,182 & 0,164 & 0,149 & 0,137 & 0,127 & 0,124 & 0,121 \\
+    ADCC, copule gaussienne        & \textbf{0,221} & \textbf{0,178} & \textbf{0,163} & \textbf{0,144} & \textbf{0,129} & \textbf{0,119} & \textbf{0,112} & \textbf{0,108} \\
+    ADCC, copule de Student        & 0,223 & 0,178 & 0,163 & 0,146 & 0,133 & 0,122 & 0,116 & 0,109 \\
+    \hline
+    \multicolumn{9}{l}{\emph{ADCC sur copule gaussienne, autres niveaux de long terme}} \\
+    Tout le passé                  & 0,227 & 0,186 & 0,170 & 0,154 & 0,142 & 0,137 & 0,140 & 0,137 \\
+    Fenêtre plate 3 ans            & 0,224 & 0,179 & 0,164 & 0,147 & 0,133 & 0,121 & 0,112 & 0,109 \\
+    Demi-vie 2 ans                 & 0,224 & 0,178 & 0,163 & 0,146 & 0,132 & 0,122 & 0,115 & 0,111 \\
+    \hline
+    Plancher de bruit              & 0,195 & 0,141 & 0,117 & 0,087 & 0,064 & 0,048 & 0,041 & 0,034 \\
+    \hline
+  \end{tabular}
+  \caption{RMSE médiane hors échantillon sur les 20 paniers. Historique 3 ans :
+  corrélation des rendements sur les 756 derniers jours, sur les mêmes dates.}
+  \label{tab:rmse_mobile}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/cible_rmse.png}
+  \caption{RMSE médiane hors échantillon selon le niveau de long terme (à gauche), et
+  ratio médian, panier par panier, de la RMSE à niveau mobile à la RMSE à cible fixe
+  (à droite).}
+  \label{fig:cible_rmse}
+\end{figure}
+
+\paragraph{Gain par rapport à la cible fixe.}
+Le tableau~\ref{tab:ratio_mobile} donne, pour chaque modèle, la médiane sur les paniers
+du ratio entre la RMSE à niveau mobile et la RMSE du même modèle à cible fixe.
+
+\begin{table}[H]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{llcccccccc}
+    \hline
+    Modèle & Niveau & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    DCC-GARCH               & 3 ans plats   & 0,980 & 0,959 & 0,946 & 0,904 & 0,868 & 0,832 & 0,835 & 0,821 \\
+                            & demi-vie 1 an & 0,970 & 0,947 & 0,928 & 0,890 & 0,854 & 0,832 & 0,823 & 0,815 \\
+    DCC-GJR                 & 3 ans plats   & 0,972 & 0,945 & 0,920 & 0,885 & 0,852 & 0,829 & 0,820 & 0,817 \\
+                            & demi-vie 1 an & 0,963 & 0,935 & 0,916 & 0,869 & 0,840 & 0,813 & 0,816 & 0,809 \\
+    ADCC-GJR                & 3 ans plats   & 0,964 & 0,938 & 0,917 & 0,879 & 0,859 & 0,834 & 0,823 & 0,820 \\
+                            & demi-vie 1 an & 0,959 & 0,930 & 0,913 & 0,882 & 0,857 & 0,817 & 0,812 & 0,817 \\
+    ADCC, copule gaussienne & 3 ans plats   & 0,979 & 0,967 & 0,949 & 0,913 & 0,875 & 0,841 & 0,823 & 0,805 \\
+                            & demi-vie 1 an & 0,969 & 0,943 & 0,921 & 0,887 & 0,846 & 0,827 & 0,800 & 0,796 \\
+    ADCC, copule de Student & 3 ans plats   & 0,982 & 0,963 & 0,948 & 0,904 & 0,884 & 0,843 & 0,825 & 0,807 \\
+                            & demi-vie 1 an & 0,973 & 0,947 & 0,931 & 0,886 & 0,857 & 0,826 & 0,809 & 0,816 \\
+    \hline
+  \end{tabular}
+  \caption{Médiane sur les 20 paniers du ratio RMSE(niveau mobile) / RMSE(cible fixe),
+  même modèle.}
+  \label{tab:ratio_mobile}
+\end{table}
+
+\begin{itemize}
+  \item Le niveau mobile améliore les cinq modèles à tous les horizons, et d'autant plus
+        que l'horizon est long : $-2$ à $-4\,\%$ à 1 mois, $-12$ à $-16\,\%$ à 1 an,
+        $-18$ à $-20\,\%$ à 5 ans. C'est cohérent avec $w(H)$ : à long terme, la
+        prévision est presque entièrement le niveau de long terme.
+  \item Fenêtre par fenêtre (Diebold--Mariano), la demi-vie d'un an est
+        significativement meilleure que la cible fixe pour 8 à 17 paniers jusqu'à
+        3 mois, 9 à 12 à 6 mois, 1 à 4 à 3 ans et 4 à 5 à 5 ans selon le modèle, et n'est jamais
+        significativement moins bonne.
+  \item La demi-vie d'un an fait mieux que la fenêtre plate de 3 ans à tous les
+        horizons (ratio médian de $0{,}95$ à $0{,}99$), significativement pour 2 à
+        8 paniers jusqu'à 3 mois et 0 à 9 à 6 mois selon le modèle, pour aucun au-delà ; la fenêtre plate n'est
+        significativement meilleure que pour au plus un panier. À âge moyen égal, le
+        gain vient de la suppression de l'effet fantôme.
+  \item La demi-vie de 2 ans est équivalente à la fenêtre de 3 ans jusqu'à 3 ans et
+        légèrement moins bonne à 5 ans (ratio de $1{,}01$ à $1{,}02$) : une mémoire plus
+        longue n'aide pas.
+\end{itemize}
+
+\paragraph{Comparaison avec les références.}
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lcccccccc}
+    \hline
+    Comparaison & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    \multicolumn{9}{l}{\emph{ADCC sur copule gaussienne, demi-vie 1 an, contre :}} \\
+    la même, cible fixe        & 9/0  & 9/0  & 13/0 & 10/0 & 4/0  & 1/0  & 1/0  & 5/0 \\
+    la constante               & 14/0 & 14/0 & 15/0 & 14/0 & 10/0 & 1/0  & 0/0  & 2/0 \\
+    l'EWMA                     & 5/0  & 8/0  & 8/0  & 5/0  & 11/0 & 11/0 & 16/0 & 16/0 \\
+    l'historique 3 ans         & 17/0 & 14/0 & 13/0 & 13/0 & 9/0  & 0/0  & 0/0  & 0/0 \\
+    \hline
+    \multicolumn{9}{l}{\emph{DCC-GARCH, demi-vie 1 an, contre :}} \\
+    la constante               & 12/0 & 12/0 & 12/0 & 10/0 & 4/0  & 0/0  & 0/1  & 0/0 \\
+    l'historique 3 ans         & 12/0 & 11/0 & 11/0 & 3/0  & 0/0  & 0/0  & 0/0  & 0/0 \\
+    \hline
+    \multicolumn{9}{l}{\emph{Pour mémoire :}} \\
+    Historique 3 ans contre la constante & 10/1 & 10/0 & 9/0 & 4/0 & 0/0 & 0/0 & 0/0 & 0/0 \\
+    Historique 3 ans contre l'EWMA       & 0/4  & 0/0  & 0/0 & 0/0 & 0/0 & 4/0 & 4/0 & 10/0 \\
+    \hline
+  \end{tabular}
+  \caption{Diebold--Mariano : nombre de paniers (sur 20) où le premier modèle est
+  significativement meilleur / significativement moins bon (Benjamini--Hochberg,
+  $5\,\%$).}
+  \label{tab:dm_mobile}
+\end{table}
+
+\begin{itemize}
+  \item L'ADCC sur copule gaussienne à demi-vie d'un an n'est significativement
+        moins bon qu'aucune référence, à aucun horizon (c'est aussi le cas de la copule
+        de Student à demi-vie d'un an, un peu moins précise).
+        Sa RMSE est inférieure à celle de la constante pour 20 paniers sur 20 jusqu'à
+        3 mois, 17 à 1 an et 2 ans, et 16 à 17 à 3 et 5 ans.
+  \item Jusqu'à 1 an, il bat la corrélation historique des 3 dernières années pour 9 à
+        17 paniers : la dynamique (A)DCC autour du niveau de long terme apporte une
+        information réelle à court terme.
+  \item À partir de 2 ans, il n'est plus significativement différent de l'historique
+        3 ans, dont la RMSE médiane ($0{,}122$ à 3 ans, $0{,}123$ à 5 ans) est à peine
+        supérieure à celle du DCC-GARCH à niveau mobile ($0{,}122$ et $0{,}121$). Le gain
+        aux horizons longs vient du niveau de long terme, pas de la dynamique ; l'écart
+        médian d'environ $0{,}01$ avec la copule gaussienne n'est pas significatif avec
+        4 à 7 fenêtres indépendantes.
+  \item L'intervalle interquartile de sa RMSE sur les paniers est
+        $[0{,}111 ; 0{,}142]$ à 1 an et $[0{,}091 ; 0{,}118]$ à 5 ans, contre
+        $[0{,}139 ; 0{,}188]$ et $[0{,}091 ; 0{,}156]$ pour la constante : le niveau
+        mobile réduit surtout l'erreur des paniers les plus mal prévus.
+\end{itemize}
+
+\paragraph{Décomposition du gain.}
+Le tableau~\ref{tab:decomposition} décompose, pour l'ADCC sur copule gaussienne, la
+baisse de la RMSE médiane par rapport à la constante.
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lcccc}
+    \hline
+    & 3 mois & 1 an & 3 ans & 5 ans \\
+    \hline
+    Constante (fenêtre croissante)                  & 0,186 & 0,151 & 0,143 & 0,142 \\
+    ADCC copule, cible fixe : dynamique et copule   & 0,170 & 0,142 & 0,140 & 0,137 \\
+    ADCC copule, 3 ans plats : niveau mobile        & 0,164 & 0,133 & 0,112 & 0,109 \\
+    ADCC copule, demi-vie 1 an : sans effet fantôme & 0,163 & 0,129 & 0,112 & 0,108 \\
+    \hline
+    Gain total                                      & $-0{,}023$ & $-0{,}022$ & $-0{,}031$ & $-0{,}034$ \\
+    \quad dont dynamique et copule                  & $-0{,}016$ & $-0{,}009$ & $-0{,}003$ & $-0{,}005$ \\
+    \quad dont niveau de long terme mobile          & $-0{,}007$ & $-0{,}013$ & $-0{,}028$ & $-0{,}029$ \\
+    \hline
+  \end{tabular}
+  \caption{RMSE médiane et décomposition du gain par rapport à la constante (les
+  médianes ne s'additionnant pas exactement, la décomposition est indicative).}
+  \label{tab:decomposition}
+\end{table}
+
+À 3 mois, les deux tiers du gain viennent de la dynamique et de la copule ; à 3 et
+5 ans, plus de 85\,\% viennent du niveau de long terme.
+
+\paragraph{Excès de RMSE et Mincer--Zarnowitz.}
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lcccccccc}
+    \hline
+    & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    \multicolumn{9}{l}{\emph{Excès de RMSE médian}} \\
+    Constante                          & 0,145 & 0,143 & 0,144 & 0,135 & 0,137 & 0,137 & 0,137 & 0,136 \\
+    Historique 3 ans                   & 0,130 & 0,130 & 0,131 & 0,132 & 0,127 & 0,126 & 0,116 & 0,118 \\
+    ADCC copule, cible fixe            & 0,120 & 0,123 & 0,125 & 0,124 & 0,127 & 0,128 & 0,134 & 0,131 \\
+    ADCC copule, demi-vie 1 an         & 0,106 & 0,102 & 0,105 & 0,113 & 0,111 & 0,109 & 0,104 & 0,101 \\
+    \hline
+    \multicolumn{9}{l}{\emph{Pente médiane $b$ de Mincer--Zarnowitz}} \\
+    ADCC copule, cible fixe            & 0,85 & 0,76 & 0,78 & 0,73 & 0,63 & 0,32 & 0,24 & 0,15 \\
+    ADCC copule, 3 ans plats           & 0,79 & 0,71 & 0,70 & 0,67 & 0,66 & 0,52 & 0,47 & 0,37 \\
+    ADCC copule, demi-vie 1 an         & 0,82 & 0,79 & 0,79 & 0,78 & 0,73 & 0,60 & 0,45 & 0,38 \\
+    ADCC copule, demi-vie 2 ans        & 0,86 & 0,81 & 0,81 & 0,82 & 0,79 & 0,66 & 0,58 & 0,36 \\
+    \hline
+    \multicolumn{9}{l}{\emph{Rejets de $(a,b) = (0,1)$ (sur 20)}} \\
+    ADCC copule, cible fixe            & 8 & 11 & 11 & 12 & 11 & 13 & 16 & 19 \\
+    ADCC copule, demi-vie 1 an         & 4 & 6  & 5  & 8  & 9  & 11 & 11 & 14 \\
+    \hline
+  \end{tabular}
+  \caption{Excès de RMSE et régression de Mincer--Zarnowitz, ADCC sur copule gaussienne.}
+  \label{tab:mz_mobile}
+\end{table}
+
+L'excès de RMSE de la copule gaussienne à demi-vie d'un an est d'environ $0{,}10$ à
+$0{,}11$ à tous les horizons, contre $0{,}12$ à $0{,}13$ avec la cible fixe et
+$0{,}14$ pour la constante : le niveau mobile retire 22 à 23\,\% de l'erreur non
+due au bruit d'échantillonnage à 3--5 ans. La pente de Mincer--Zarnowitz fait plus que doubler à
+5 ans ($0{,}38$ contre $0{,}15$) et le nombre de paniers mal calibrés baisse à tous les
+horizons (4 contre 8 à 1 mois, 14 contre 19 à 5 ans). La pente reste toutefois loin de 1
+à long terme : le niveau mobile suit les déplacements lents avec retard, il ne les
+anticipe pas.
+
+\paragraph{Test de Monte Carlo.}
+Les conclusions de la section~\ref{subsubsec:dcc_resultats} sont inchangées : les DCC et
+ADCC sur résidus GARCH ne sont jamais rejetés par le test sur la RMSE et au plus pour
+4 à 5 paniers par le test de Fisher, la copule de Student au plus pour 4 paniers, et la
+copule gaussienne est rejetée par le test de Fisher pour 16 à 20 paniers jusqu'à 1 an
+(queues jointes trop fines). Le rapport de la RMSE observée à sa médiane simulée des
+DCC sur résidus, qui atteignait $1{,}30$ à $1{,}45$ à 5 ans avec la cible fixe, vaut
+$0{,}99$ avec la demi-vie d'un an : la variabilité de long terme de la corrélation
+réalisée est désormais celle que prévoit le modèle.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/cible_niveau.png}
+  \caption{Niveau de long terme $\operatorname{corr}(\bar Q_t)$ de l'ADCC sur copule
+  gaussienne (moyenne sur les paires, marges et rangs estimés sur tout l'historique) :
+  moyenne de tout le passé, fenêtre plate de 3 ans, poids exponentiels de demi-vie un
+  an.}
+  \label{fig:cible_niveau}
+\end{figure}
+
+La figure~\ref{fig:cible_niveau} montre les trois niveaux de long terme. La fenêtre de
+3 ans et la demi-vie d'un an suivent le même niveau, mais la fenêtre plate garde un
+épisode de forte corrélation au même poids pendant 3 ans puis le perd d'un coup : pour
+L'Oréal/Pernod, le pic de 2016 ($0{,}72$) se maintient jusqu'à fin 2017 et le niveau
+chute ensuite à $0{,}60$ en quelques mois, alors que les poids exponentiels le font
+décroître dès 2017. En fin d'échantillon, la moyenne de tout le passé vaut $0{,}48$ pour
+Total/Air Liquide, contre $0{,}11$ à $0{,}15$ pour les niveaux mobiles, et $0{,}61$ pour
+LVMH/Hermès, contre $0{,}73$. La figure~\ref{fig:cible_exemple} montre l'effet sur la prévision à un an.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/cible_exemple.png}
+  \caption{Prévision hors échantillon de la corrélation à un an (moyenne sur les paires)
+  de l'ADCC sur copule gaussienne, avec la cible fixe et avec la demi-vie d'un an,
+  et corrélation réalisée sur l'année suivante.}
+  \label{fig:cible_exemple}
+\end{figure}
+
+\subsubsection{Conclusion sur le niveau de long terme mobile}
+
+Le niveau de long terme est le paramètre qui compte le plus au-delà de 6 mois. Le
+remplacer par une moyenne exponentielle de demi-vie un an réduit l'erreur de tous les
+modèles (de $-3\,\%$ à 1 mois à $-20\,\%$ à 5 ans), sans aucun paramètre estimé de plus
+et sans jamais dégrader significativement la prévision. L'ADCC sur copule gaussienne
+ainsi modifié est la meilleure prévision de l'étude à tous les horizons. Au-delà de
+2 ans, elle n'est toutefois pas distinguable de la corrélation historique des 3
+dernières années, qui en est une approximation simple et défendable.
+
+\clearpage
+
+\section{Synthèse et recommandations}
+\label{sec:synthese}
+
+\subsection{Réponses aux trois questions}
+
+\paragraph{La corrélation est-elle constante ?}
+Non. Les tests de Fisher et d'Engle--Sheppard rejettent très largement la constance
+sur LVMH/Hermès, et la corrélation annuelle de cette paire varie de $0{,}10$ à
+$0{,}85$. En revanche, la variabilité de la corrélation réalisée est, pour la plupart
+des paniers, compatible avec celle de la corrélation glissante sur un an : $H_0$ n'est
+rejetée que pour au plus 5 paniers sur 20 à 1 mois, et presque jamais au-delà d'un an.
+
+\paragraph{Quel modèle prévoit le mieux, et à quel horizon ?}
+Le tableau~\ref{tab:synthese} résume la RMSE médiane hors échantillon des principales
+prévisions, sur les mêmes dates.
+
+\begin{table}[H]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{lcccccccc}
+    \hline
+    Prévision & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    Constante (fenêtre croissante)        & 0,247 & 0,202 & 0,186 & 0,163 & 0,151 & 0,145 & 0,143 & 0,142 \\
+    EWMA                                  & 0,225 & 0,182 & 0,169 & 0,156 & 0,148 & 0,144 & 0,141 & 0,148 \\
+    Historique 3 ans                      & 0,235 & 0,189 & 0,174 & 0,157 & 0,142 & 0,136 & 0,122 & 0,123 \\
+    ADCC copule gaussienne, cible fixe    & 0,227 & 0,186 & 0,170 & 0,154 & 0,142 & 0,137 & 0,140 & 0,137 \\
+    ADCC copule gaussienne, demi-vie 1 an & \textbf{0,221} & \textbf{0,178} & \textbf{0,163} & \textbf{0,144} & \textbf{0,129} & \textbf{0,119} & \textbf{0,112} & \textbf{0,108} \\
+    \hline
+    Plancher de bruit                     & 0,195 & 0,141 & 0,117 & 0,087 & 0,064 & 0,048 & 0,041 & 0,034 \\
+    \hline
+  \end{tabular}
+  \caption{RMSE médiane hors échantillon sur les 20 paniers.}
+  \label{tab:synthese}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Jusqu'à 6 mois}, toutes les prévisions réactives battent la constante
+        historique : EWMA (5 à 11 paniers sur 20 significativement meilleurs), fenêtre
+        glissante d'un an, historique 3 ans (4 à 10), ADCC à cible fixe (jusqu'à 13).
+        L'ADCC sur copule gaussienne à niveau de long terme exponentiel fait le mieux
+        (14 à 15 paniers, aucun significativement moins bon) et bat aussi l'historique
+        3 ans pour 13 à 17 paniers : la dynamique de court terme a une valeur réelle.
+  \item \textbf{De 1 à 5 ans}, avec un niveau de long terme égal à la moyenne de tout le
+        passé, aucun modèle ne bat significativement la constante, et les modèles sans
+        retour à la moyenne (EWMA, fenêtre d'un an) font moins bien qu'elle. Avec un
+        niveau mobile, la RMSE baisse de 15 à 24\,\% par rapport à la constante
+        ($0{,}129$ contre $0{,}151$ à 1 an, $0{,}108$ contre $0{,}142$ à 5 ans) ; à partir
+        de 2 ans, ce gain est le même que celui de la corrélation historique des
+        3 dernières années, dont le modèle ne se distingue plus significativement.
+  \item \textbf{À tous les horizons}, l'erreur hors bruit d'échantillonnage reste
+        d'environ $0{,}10$ à $0{,}11$ pour le meilleur modèle (contre $0{,}14$ pour la
+        constante), et la pente de Mincer--Zarnowitz à 5 ans reste de $0{,}38$ : les
+        déplacements lents du niveau de la corrélation sont suivis avec retard, pas
+        anticipés.
+\end{itemize}
+
+\paragraph{Comment passer à un paramètre de pricing ?}
+La corrélation de pricing d'un produit de maturité $H$ est la corrélation moyenne
+attendue sur $[0, H)$. Le modèle à niveau de long terme mobile en donne une forme
+explicite (équation~\eqref{eq:prevision_mobile}) : la corrélation courante $\rho_{ij,t}$,
+ramenée vers le niveau de long terme exponentiel $\bar r_{ij,t}$ avec le poids
+$w(H)$. Avec les paramètres médians de l'ADCC sur copule gaussienne ($\varphi = 0{,}968$),
+$w(H)$ vaut $0{,}74$ à 1 mois, $0{,}25$ à 6 mois, $0{,}13$ à 1 an et $0{,}04$ à 3 ans
+(tableau~\ref{tab:w_star}) : au-delà d'un an, la corrélation de pricing est
+essentiellement $\bar r_{ij,t}$.
+
+\subsection{Le choix du niveau de long terme}
+
+Le résultat central de cette étude est que le choix déterminant n'est pas la dynamique
+de court terme mais le niveau de long terme vers lequel la prévision revient.
+L'étude détaillée de LVMH/Hermès, dont la corrélation passe d'environ $0{,}5$ à environ
+$0{,}75$ vers 2015, l'avait suggéré : les modèles ancrés sur tout l'historique
+(corrélation sur tout le passé, DCC, changement de régime markovien, copule de Student
+statique) y sont restés biaisés d'environ $-0{,}15$ pendant des années, alors que la
+fenêtre glissante de 3 ans avait la RMSE la plus faible sur 2008--2026 ($0{,}138$ à un
+an). Les 20 paniers le confirment (section~\ref{subsec:cible_mobile}) :
+\begin{itemize}
+  \item passer de la moyenne de tout le passé à un niveau mobile réduit la RMSE des cinq
+        modèles DCC de 12 à 16\,\% à 1 an et de 18 à 20\,\% à 5 ans, sans paramètre
+        estimé de plus ;
+  \item à 3 et 5 ans, plus de 85\,\% du gain du meilleur modèle sur la constante vient
+        du niveau de long terme (tableau~\ref{tab:decomposition}) ;
+  \item à âge moyen égal (environ 1,5 an), des poids exponentiels de demi-vie un an font
+        un peu mieux qu'une fenêtre plate de 3 ans (RMSE de 1 à 5\,\% plus faible,
+        significativement pour 2 à 9 paniers jusqu'à 6 mois) et suppriment l'effet
+        fantôme ; une demi-vie de 2 ans n'apporte rien de plus.
+\end{itemize}
+
+\subsection{Recommandations}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{p{2.6cm}p{5.8cm}p{6.1cm}}
+  \hline
+  Maturité & Corrélation de pricing & Justification \\
+  \hline
+  Jusqu'à 1 an & ADCC sur copule gaussienne à niveau de long terme exponentiel
+  (demi-vie 1 an), prévision~\eqref{eq:prevision_mobile} & RMSE la plus faible à tous
+  les horizons ; meilleur que la constante pour 10 à 15 paniers, que l'historique 3 ans
+  pour 9 à 17, jamais significativement moins bon \\
+  Au-delà d'un an & même modèle, dont la prévision est alors proche du niveau de long
+  terme ; à défaut, corrélation historique des 3 dernières années & RMSE de
+  $0{,}108$ à $0{,}119$ entre 2 et 5 ans contre $0{,}142$ à $0{,}145$ pour la constante ;
+  pas de différence significative avec l'historique 3 ans \\
+  Toutes maturités & marge de prudence sur la corrélation, orientée selon le signe de
+  $\partial V / \partial \rho$ (tableau~\ref{tab:sensibilite}) & excès de RMSE résiduel
+  de $0{,}10$ à $0{,}11$ \\
+  Queues & copule de Student ($\nu \approx 8$) pour la loi jointe & copule gaussienne
+  rejetée pour les 20 paniers par le rapport de vraisemblance, et par le test de
+  Monte Carlo pour 16 à 20 paniers jusqu'à 1 an (niveau mobile) \\
+  \hline
+\end{tabular}
+\caption{Recommandations pour la corrélation de pricing.}
+\label{tab:recommandations}
+\end{table}
+
+\paragraph{Marge de prudence.}
+L'incertitude résiduelle est mesurée par l'excès de RMSE du modèle retenu : environ
+$0{,}11$ à $0{,}10$ de 1 an à 5 ans, à laquelle s'ajoute le bruit d'échantillonnage de la
+corrélation réalisée elle-même ($0{,}064$ à 1 an, $0{,}034$ à 5 ans). La RMSE totale
+($0{,}129$ à 1 an, $0{,}108$ à 5 ans) donne donc l'ordre de grandeur d'un écart-type de la
+corrélation réalisée autour de la prévision. Cette marge peut être calibrée de deux
+manières complémentaires :
+\begin{itemize}
+  \item par la dispersion empirique de la corrélation réalisée autour de la prévision,
+        à chaque maturité (tableaux~\ref{tab:rmse_mobile} et~\ref{tab:mz_mobile}) ;
+  \item par simulation du modèle retenu, qui donne la distribution de la corrélation
+        moyenne $\bar\rho_H$ et le terme de convexité
+        $\frac{1}{2}\,\partial^2 V/\partial\rho^2\,\operatorname{Var}(\bar\rho_H)$ ; le
+        test de Monte Carlo montre que l'ADCC sur résidus à niveau mobile reproduit la
+        dispersion observée (RMSE observée de $0{,}87$ à $1{,}10$ fois sa médiane
+        simulée).
+\end{itemize}
+Une sous-estimation de la corrélation surévalue les puts Worst-of et sous-évalue les
+calls Worst-of, et inversement pour les options Best-of : le sens de la marge dépend
+donc du produit.
+
+\subsection{Prochaines étapes}
+
+\begin{enumerate}
+  \item \textbf{Demi-vie du niveau de long terme} : tester des demi-vies plus courtes
+        (6 et 9 mois) et une demi-vie choisie hors échantillon à chaque ré-estimation, en
+        minimisant l'erreur de prévision passée à la maturité du produit.
+  \item \textbf{Paniers du desk} : étendre le backtest aux paniers du fichier
+        \texttt{BBVA BASKET AUTOCALL.xlsx}, en traitant les paniers multi-places
+        (rendements sur plusieurs jours ou covariance corrigée des retards, après un
+        test de Haugh sur les corrélations croisées).
+  \item \textbf{Test d'Engle--Sheppard} : l'appliquer aux 20 paniers, et non plus
+        seulement à LVMH/Hermès.
+  \item \textbf{Impact prix} : mesurer l'effet de l'écart entre la cible fixe et le
+        niveau mobile ($0{,}48$ contre $0{,}11$ à $0{,}15$ pour Total/Air Liquide fin 2026)
+        et de la marge de prudence sur les prix d'autocalls Worst-of représentatifs.
+  \item \textbf{Intégration} : remplacer la corrélation unique de
+        \texttt{DEFINITION.UNIVERSALCORRELATION} par une corrélation dépendant de la
+        maturité, donnée par~\eqref{eq:prevision_mobile}, en projetant chaque matrice sur
+        l'ensemble des matrices de corrélation (Higham, 2002) avant de l'utiliser dans
+        le pricer.
+\end{enumerate}
+
+\clearpage
+
+\begin{thebibliography}{99}
+
+\bibitem{ang2002}
+A.~Ang et J.~Chen (2002).
+Asymmetric correlations of equity portfolios.
+\emph{Journal of Financial Economics}, 63(3), 443--494.
+
+\bibitem{bh1995}
+Y.~Benjamini et Y.~Hochberg (1995).
+Controlling the false discovery rate: a practical and powerful approach to multiple
+testing.
+\emph{Journal of the Royal Statistical Society, Series B}, 57(1), 289--300.
+
+\bibitem{bollerslev1990}
+T.~Bollerslev (1990).
+Modelling the coherence in short-run nominal exchange rates: a multivariate
+generalized ARCH model.
+\emph{Review of Economics and Statistics}, 72(3), 498--505.
+
+\bibitem{bem1998}
+P.~Burns, R.~Engle et J.~Mezrich (1998).
+Correlations and volatilities of asynchronous data.
+\emph{Journal of Derivatives}, 5(4), 7--18.
+
+\bibitem{ces2006}
+L.~Cappiello, R.~Engle et K.~Sheppard (2006).
+Asymmetric dynamics in the correlations of global equity and bond returns.
+\emph{Journal of Financial Econometrics}, 4(4), 537--572.
+
+\bibitem{ceg2011}
+R.~Colacito, R.~Engle et E.~Ghysels (2011).
+A component model for dynamic correlations.
+\emph{Journal of Econometrics}, 164(1), 45--59.
+
+\bibitem{dm1995}
+F.~Diebold et R.~Mariano (1995).
+Comparing predictive accuracy.
+\emph{Journal of Business \& Economic Statistics}, 13(3), 253--263.
+
+\bibitem{engle2002}
+R.~Engle (2002).
+Dynamic conditional correlation: a simple class of multivariate generalized
+autoregressive conditional heteroskedasticity models.
+\emph{Journal of Business \& Economic Statistics}, 20(3), 339--350.
+
+\bibitem{es2001}
+R.~Engle et K.~Sheppard (2001).
+Theoretical and empirical properties of dynamic conditional correlation multivariate
+GARCH.
+NBER Working Paper 8554.
+
+\bibitem{el1999}
+R.~Engle et G.~Lee (1999).
+A long-run and short-run component model of stock return volatility.
+In \emph{Cointegration, Causality, and Forecasting}, Oxford University Press, 475--497.
+
+\bibitem{epps1979}
+T.~Epps (1979).
+Comovements in stock prices in the very short run.
+\emph{Journal of the American Statistical Association}, 74(366), 291--298.
+
+\bibitem{gjr1993}
+L.~Glosten, R.~Jagannathan et D.~Runkle (1993).
+On the relation between the expected value and the volatility of the nominal excess
+return on stocks.
+\emph{Journal of Finance}, 48(5), 1779--1801.
+
+\bibitem{haugh1976}
+L.~Haugh (1976).
+Checking the independence of two covariance-stationary time series: a univariate
+residual cross-correlation approach.
+\emph{Journal of the American Statistical Association}, 71(354), 378--385.
+
+\bibitem{higham2002}
+N.~Higham (2002).
+Computing the nearest correlation matrix: a problem from finance.
+\emph{IMA Journal of Numerical Analysis}, 22(3), 329--343.
+
+\bibitem{jpm1996}
+J.P.~Morgan / Reuters (1996).
+\emph{RiskMetrics: Technical Document}, 4\textsuperscript{e} édition.
+
+\bibitem{lb1978}
+G.~Ljung et G.~Box (1978).
+On a measure of lack of fit in time series models.
+\emph{Biometrika}, 65(2), 297--303.
+
+\bibitem{ls2001}
+F.~Longin et B.~Solnik (2001).
+Extreme correlation of international equity markets.
+\emph{Journal of Finance}, 56(2), 649--676.
+
+\bibitem{mz1969}
+J.~Mincer et V.~Zarnowitz (1969).
+The evaluation of economic forecasts.
+In \emph{Economic Forecasts and Expectations}, NBER, 3--46.
+
+\bibitem{nw1987}
+W.~Newey et K.~West (1987).
+A simple, positive semi-definite, heteroskedasticity and autocorrelation consistent
+covariance matrix.
+\emph{Econometrica}, 55(3), 703--708.
+
+\end{thebibliography}
+
+\end{document}
