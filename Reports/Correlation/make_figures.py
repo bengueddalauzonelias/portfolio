@@ -2,7 +2,8 @@
 # - constant.png, rolling_rmse.png, ewma_vs_realised.png, dcc_rmse.png : extracted from the executed notebooks of
 #   Models/Correlation (run them first) ;
 # - cible_poids.png, cible_rmse.png, cible_niveau.png, cible_exemple.png : (A)DCC with moving long-run targets, from the
-#   caches of dcc_correlation.ipynb (dcc_results*.pkl).
+#   caches of dcc_correlation.ipynb (dcc_results*.pkl) ;
+# - cible_calibree.png : half-lives of Qbar and Nbar calibrated per basket (dcc_results_qbar_cal.pkl).
 import base64, json, os, pickle, sys, warnings
 
 import matplotlib
@@ -152,4 +153,31 @@ for ax, name in zip(axes, ["Total / Air Liquide", "LVMH / Hermès"]):
     ax.set_title(name, fontsize=10)
 axes[0].set_ylabel("corrélation"); axes[0].legend(fontsize=8.5)
 plt.tight_layout(); fig.savefig(os.path.join(OUT, "cible_exemple.png"), dpi=200); plt.close(fig)
+# separate half-lives of Qbar and Nbar calibrated per basket (section 11 of dcc_correlation.ipynb)
+V["cal"] = load("dcc_results_qbar_cal.pkl")
+fig, ax = plt.subplots(1, 2, figsize=(13, 4.4))
+for (model, lab), ls in zip(names.items(), ["--", "-"]):
+    for col, c, smp in [("rmse is", C_FIXED, "dans l'échantillon"), ("rmse oos", C_ROLL, "hors échantillon")]:
+        y = []
+        for label in HORIZONS:
+            t_cal = pd.concat({n: V["cal"][n]["table"] for n in cc.BASKETS}).set_index(["horizon", "model"], append=True)
+            t_ref = pd.concat({n: V["hl1y"][n]["table"] for n in cc.BASKETS}).set_index(["horizon", "model"], append=True)
+            q = (t_cal[col] / t_ref[col]).xs((label, model), level=["horizon", "model"])
+            y.append(q.median())
+        ax[0].plot(X, y, "o" + ls, color=c, ms=4, label=f"{lab}, {smp}")
+ax[0].axhline(1, color=C_EW, lw=1.2)
+ax[0].text(X[-1], 1.001, "demi-vie commune 1 an", ha="right", va="bottom", color="#52514e", fontsize=8.5)
+ax[0].set_ylabel("RMSE calibrée / RMSE demi-vie 1 an"); log_axis(ax[0]); ax[0].legend(fontsize=8)
+ax[0].set_title("Demi-vies calibrées par panier : ratio médian")
+op = pd.concat({n: V["cal"][n]["oos_params"][BEST] for n in cc.BASKETS}, names=["basket", "date"]).reset_index()
+for h, c, lab in [("hQ", C_FIXED, r"$h_Q$ (niveau $\bar Q$)"), ("hN", C_ROLL, r"$h_N$ (niveau $\bar N$)")]:
+    q = op.groupby(op["date"].dt.year)[h].quantile([0.25, 0.5, 0.75]).unstack()   # re-estimation dates : one a year
+    ax[1].fill_between(q.index, q[0.25], q[0.75], color=c, alpha=0.18, lw=0)
+    ax[1].plot(q.index, q[0.5], "o-", color=c, ms=3.5, label=f"{lab}, médiane et écart interquartile")
+ax[1].axhline(252, color=C_EW, lw=1.2, label="demi-vie commune 1 an")
+ax[1].set_yscale("log"); ax[1].set_yticks(dc.HALF_LIVES); ax[1].set_yticklabels(dc.HALF_LIVES); ax[1].minorticks_off()
+ax[1].set_ylabel("demi-vie (jours ouvrés)"); ax[1].set_xlabel("année de ré-estimation")
+ax[1].set_xticks(range(2006, 2027, 4)); ax[1].legend(fontsize=8)
+ax[1].set_title("ADCC copule gaussienne : demi-vies choisies à chaque ré-estimation")
+plt.tight_layout(); fig.savefig(os.path.join(OUT, "cible_calibree.png"), dpi=200); plt.close(fig)
 print("figures written to", OUT)

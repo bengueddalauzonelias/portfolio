@@ -44,7 +44,9 @@ GARCH), puis nous comparons aux corrélations historiques (fenêtre croissante e
 fenêtres glissantes de 1, 2 et 5 ans) plusieurs modèles dynamiques : EWMA, DCC, ADCC
 et ADCC sur copule gaussienne ou de Student. Nous proposons enfin une variante de ces
 modèles dont le niveau de long terme n'est plus la moyenne de tout le passé mais une
-moyenne mobile, sur une fenêtre de 3 ans ou à poids exponentiellement décroissants. Les
+moyenne mobile, sur une fenêtre de 3 ans ou à poids exponentiellement décroissants,
+avec une demi-vie commune ou des demi-vies distinctes pour les deux niveaux, calibrées
+par panier. Les
 prévisions sont évaluées hors échantillon sur 20 paniers de deux et trois actions
 d'Euronext Paris (de 184 à 243 dates de prévision par panier), à des horizons de 1 mois
 à 5 ans, par la RMSE, un plancher de bruit simulé et les tests de Diebold--Mariano et de
@@ -56,7 +58,10 @@ moyenne de tout le passé, aucun modèle ne bat significativement la constante h
 au-delà d'un an (RMSE médiane de $0{,}137$ à 5 ans pour le meilleur, contre $0{,}142$).
 Le niveau de long terme est le paramètre déterminant : le remplacer par une moyenne
 exponentielle de demi-vie un an réduit la RMSE des cinq modèles de 3 à 4\,\% à 1 mois,
-de 14 à 16\,\% à 1 an et de 18 à 20\,\% à 5 ans. Le meilleur modèle, l'ADCC sur copule
+de 14 à 16\,\% à 1 an et de 18 à 20\,\% à 5 ans. Calibrer la demi-vie panier par
+panier, séparément pour les deux niveaux de long terme du modèle, fait au contraire
+perdre 1 à 7\,\% hors échantillon : une demi-vie commune d'un an, fixée a priori, est
+préférable. Le meilleur modèle, l'ADCC sur copule
 gaussienne à niveau exponentiel, a la RMSE médiane la plus faible à tous les horizons
 ($0{,}221$ à 1 mois, $0{,}129$ à 1 an, $0{,}108$ à 5 ans, contre $0{,}247$, $0{,}151$ et
 $0{,}142$ pour la constante). Il est significativement meilleur que la constante pour
@@ -1785,7 +1790,7 @@ passé. La section suivante remplace cette moyenne par une moyenne mobile.
 \label{subsec:cible_mobile}
 
 Le modèle de cette section est implémenté dans \texttt{dcc\_correlation.py} (argument
-\texttt{qbar\_window}) et évalué dans les sections 9 et 10 du notebook
+\texttt{qbar\_window}) et évalué dans les sections 9 à 11 du notebook
 \texttt{dcc\_correlation.ipynb}.
 
 \subsubsection{Motivation}
@@ -2052,7 +2057,8 @@ Nous évaluons trois niveaux de long terme mobiles : une fenêtre plate de 3 ans
 La demi-vie d'un an est donc la version sans effet fantôme de la fenêtre de 3 ans. Les
 paramètres $(\alpha, \beta, \gamma, \nu)$ sont ré-estimés chaque année par maximum de
 vraisemblance, la cible mobile étant intégrée à la récurrence ; $L$ et $h$ ne sont pas
-estimés.
+estimés. La section~\ref{subsubsec:demi_vies} teste des demi-vies distinctes pour
+$\bar Q$ et $\bar N$, calibrées par panier.
 
 \subsubsection{Paramètres estimés}
 
@@ -2340,12 +2346,159 @@ LVMH/Hermès, contre $0{,}73$. La figure~\ref{fig:cible_exemple} montre l'effet 
   \label{fig:cible_exemple}
 \end{figure}
 
+\subsubsection{Demi-vies distinctes pour \texorpdfstring{$\bar Q$}{Qbar} et \texorpdfstring{$\bar N$}{Nbar}, calibrées par panier}
+\label{subsubsec:demi_vies}
+
+\paragraph{Motivation.}
+Les deux niveaux de long terme n'ont pas le même rôle. $\bar Q_t$ fixe le niveau
+$\bar r_{ij,t}$ vers lequel revient la prévision~\eqref{eq:prevision_mobile} ; $\bar N_t$
+n'intervient que dans la constante, par $-\gamma \bar N_t$, comme niveau de long terme
+des chocs négatifs joints. Rien n'impose qu'ils oublient le passé à la même vitesse, ni
+que la demi-vie d'un an convienne à tous les paniers. Nous donnons donc à chacun sa
+demi-vie et nous la calibrons panier par panier.
+
+\paragraph{Spécification.}
+Dans la définition~\ref{def:cible}, $\bar Q_t$ et $\bar N_t$ reçoivent des poids
+exponentiels de demi-vies $h_Q$ et $h_N$ :
+\begin{equation}
+  \bar Q_t = \sum_{u<t} \frac{\lambda_Q^{t-1-u}}{W_t(\lambda_Q)}\, z_u z_u^{\top}, \qquad
+  \bar N_t = \sum_{u<t} \frac{\lambda_N^{t-1-u}}{W_t(\lambda_N)}\, n_u n_u^{\top}, \qquad
+  \lambda_Q = 2^{-1/h_Q},\ \lambda_N = 2^{-1/h_N}.
+\end{equation}
+La proposition~\ref{prop:recurrence} s'applique séparément à chacun. Le cas $h_Q = h_N$
+est celui des sections précédentes ; pour le DCC ($\gamma = 0$), $h_N$ ne joue aucun rôle.
+
+\paragraph{Calibration.}
+Pour chaque panier et chaque modèle (fonctions \texttt{calibrate\_half\_lives} et
+\texttt{fit\_dependence}, section 11 du notebook) :
+\begin{enumerate}
+  \item $(\alpha, \beta, \gamma[, \nu])$ sont estimés par maximum de vraisemblance avec
+        la demi-vie commune d'un an ;
+  \item ces paramètres étant fixés, $(h_Q, h_N)$ est choisi sur la grille
+        $\{21, 42, 63, 126, 189, 252, 378, 504, 756, 1008, 1512, 2520\}^2$ (jours
+        ouvrés) en minimisant l'erreur quadratique moyenne de la
+        prévision~\eqref{eq:prevision_mobile} face à la corrélation réalisée des
+        rendements, moyennée sur les huit horizons (fenêtres tous les 21 jours à partir
+        du jour 252, entièrement contenues dans l'échantillon d'estimation ; un horizon
+        doit compter au moins 3 fenêtres). Les couples qui violent la condition de
+        stationnarité de l'ADCC le long du chemin des cibles,
+        $\alpha + \beta + \gamma\, \delta_t < 1$ avec $\delta_t$ la plus grande valeur
+        propre de $\bar Q_t^{-1/2} \bar N_t \bar Q_t^{-1/2}$, sont exclus ;
+  \item $(\alpha, \beta, \gamma[, \nu])$ sont ré-estimés par maximum de vraisemblance avec
+        $(h_Q, h_N)$.
+\end{enumerate}
+Les demi-vies sont choisies sur l'erreur de prévision et non sur la vraisemblance :
+$h_Q$ détermine le niveau vers lequel revient la prévision à plusieurs mois ou années,
+que la vraisemblance journalière voit à peine (la constante ne pèse que
+$1 - \alpha - \beta \approx 3$ à $5\,\%$ de $Q_t$).
+
+\emph{Dans l'échantillon}, la calibration et l'estimation utilisent tout l'historique,
+y compris les corrélations réalisées des fenêtres évaluées : le résultat est optimiste
+par construction. \emph{Hors échantillon} (backtest), les étapes 1 à 3 sont refaites à
+chaque ré-estimation annuelle $\tau$ sur $[0, \tau)$ seulement, les fenêtres de
+calibration se terminant avant $\tau$ ; les prévisions jusqu'à la ré-estimation
+suivante utilisent ces demi-vies. La RMSE hors échantillon inclut donc le coût du choix
+des demi-vies. La référence est la demi-vie commune d'un an, fixée a priori.
+
+\paragraph{Demi-vies calibrées.}
+Dans l'échantillon, pour l'ADCC sur copule gaussienne, la médiane sur les paniers est
+$h_Q = 189$ jours et $h_N = 284$ jours, mais la dispersion est grande : $h_Q$ va de
+63 jours (L'Oréal/Danone) et 126 jours (Schneider/Legrand, Vinci/Bouygues/Saint-Gobain)
+à 2\,520 jours, le bord de la grille (Capgemini/Dassault Systèmes, L'Oréal/Airbus), et
+$h_N$ de 21 à 2\,520 jours (quartiles 110 et 1\,764). Les autres modèles donnent des
+valeurs voisines (médiane de $h_Q$ de 189 à 252 jours).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/cible_calibree.png}
+  \caption{À gauche : ratio médian, panier par panier, de la RMSE avec demi-vies
+  calibrées à la RMSE avec la demi-vie commune d'un an, dans l'échantillon (calibration
+  sur tout l'historique) et hors échantillon (calibration refaite chaque année sur le
+  passé). À droite : demi-vies choisies à chaque ré-estimation hors échantillon pour
+  l'ADCC sur copule gaussienne, médiane et écart interquartile sur les 20 paniers.}
+  \label{fig:cible_calibree}
+\end{figure}
+
+\paragraph{Résultats.}
+
+\begin{table}[H]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{llcccccccc}
+    \hline
+    Modèle & Échantillon & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+    \hline
+    DCC-GARCH               & dans  & 0,997 & 0,996 & 0,994 & 0,989 & 0,985 & 0,990 & 0,991 & 0,993 \\
+                            & hors  & 1,005 & 1,009 & 1,016 & 1,025 & 1,025 & 1,040 & 1,040 & 1,043 \\
+    DCC-GJR                 & dans  & 0,998 & 0,995 & 0,993 & 0,988 & 0,987 & 0,990 & 0,992 & 0,995 \\
+                            & hors  & 1,002 & 1,007 & 1,012 & 1,021 & 1,027 & 1,037 & 1,039 & 1,050 \\
+    ADCC-GJR                & dans  & 0,997 & 0,996 & 0,995 & 0,989 & 0,988 & 0,988 & 0,994 & 0,991 \\
+                            & hors  & 1,003 & 1,007 & 1,011 & 1,016 & 1,014 & 1,035 & 1,031 & 1,048 \\
+    ADCC, copule gaussienne & dans  & 0,997 & 0,996 & 0,995 & 0,987 & 0,981 & 0,990 & 0,999 & 0,998 \\
+                            & hors  & 1,004 & 1,005 & 1,008 & 1,016 & 1,026 & 1,039 & 1,039 & 1,073 \\
+    ADCC, copule de Student & dans  & 0,998 & 0,996 & 0,993 & 0,988 & 0,983 & 0,990 & 0,994 & 0,989 \\
+                            & hors  & 1,002 & 1,003 & 1,004 & 1,010 & 1,013 & 1,032 & 1,033 & 1,041 \\
+    \hline
+  \end{tabular}
+  \caption{Médiane sur les 20 paniers du ratio RMSE(demi-vies calibrées) /
+  RMSE(demi-vie commune d'un an), même modèle.}
+  \label{tab:ratio_calibre}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Dans l'échantillon}, les demi-vies calibrées réduisent un peu la RMSE :
+        de $0{,}2$ à $2\,\%$, surtout entre 6 mois et 1 an.
+  \item \textbf{Hors échantillon}, elles la dégradent : ratio médian de $1{,}00$ à
+        $1{,}03$ jusqu'à 1 an et de $1{,}03$ à $1{,}07$ de 2 à 5 ans. Pour l'ADCC sur
+        copule gaussienne, la RMSE médiane passe de $0{,}129$ à $0{,}132$ à 1 an et de
+        $0{,}108$ à $0{,}113$ à 5 ans ; la version calibrée n'est meilleure que pour 5 à
+        7 paniers sur 20 selon l'horizon.
+  \item Fenêtre par fenêtre (Diebold--Mariano, Benjamini--Hochberg à $5\,\%$), la
+        version calibrée n'est significativement meilleure que la demi-vie d'un an pour
+        aucun panier, à aucun horizon et pour aucun modèle ; elle est significativement
+        moins bonne pour 0 à 3 paniers. Le gain obtenu dans l'échantillon est du
+        sur-apprentissage.
+  \item La pente de Mincer--Zarnowitz baisse légèrement jusqu'à 1 an (ADCC sur copule
+        gaussienne : $0{,}80$ contre $0{,}82$ à 1 mois, $0{,}69$ contre $0{,}73$ à 1 an) et
+        ne change pas au-delà. Le test de Monte Carlo rejette moins souvent la copule
+        gaussienne (10 à 17 paniers jusqu'à 1 an, contre 16 à 20) : des demi-vies plus
+        courtes rendent la corrélation simulée plus variable, ce qui élargit la
+        distribution sous $H_0$ sans améliorer le modèle.
+\end{itemize}
+
+\paragraph{Pourquoi la calibration ne se généralise pas.}
+\begin{itemize}
+  \item \textbf{$h_N$ est mal identifié.} $\bar N_t$ n'agit qu'à travers
+        $\gamma \bar N_t$, avec $\gamma \approx 0{,}03$ à $0{,}05$ : la perte varie très
+        peu avec $h_N$. Hors échantillon, $h_N$ est au bord supérieur de la grille
+        (2\,520 jours) dans $22\,\%$ des ré-estimations et inférieur ou égal à 42 jours
+        dans $20\,\%$ ; d'une année sur l'autre, il change en médiane d'un facteur
+        $2^{0{,}78} \approx 1{,}7$ (figure~\ref{fig:cible_calibree}, à droite).
+  \item \textbf{$h_Q$ dépend du régime que contient le passé.} Il est mieux déterminé
+        (changement médian d'un facteur $2^{0{,}38} \approx 1{,}3$ par an) mais suit
+        l'historique disponible : très long au début, quand le passé est court, puis
+        126 à 189 jours après 2008 et à nouveau plus long dans les années calmes
+        2016--2019. Une demi-vie choisie sur la crise précédente n'est pas la bonne
+        pour la suivante.
+  \item \textbf{Trop peu d'information aux horizons longs.} La perte est dominée par les
+        fenêtres longues, qui se chevauchent : à 5 ans, l'historique ne contient que 4 à
+        7 fenêtres indépendantes, trop peu pour fixer deux demi-vies par panier.
+\end{itemize}
+
+Calibrer les demi-vies panier par panier ne fait donc pas mieux qu'une demi-vie commune
+d'un an fixée a priori. S'il faut estimer la demi-vie, il vaut mieux une seule valeur
+pour tout l'univers, ou une valeur rappelée vers un an, qu'un choix panier par panier.
+
 \subsubsection{Conclusion sur le niveau de long terme mobile}
 
 Le niveau de long terme est le paramètre qui compte le plus au-delà de 6 mois. Le
 remplacer par une moyenne exponentielle de demi-vie un an réduit l'erreur de tous les
 modèles (de $-3\,\%$ à 1 mois à $-20\,\%$ à 5 ans), sans aucun paramètre estimé de plus
-et sans jamais dégrader significativement la prévision. L'ADCC sur copule gaussienne
+et sans jamais dégrader significativement la prévision. Choisir des demi-vies
+distinctes pour $\bar Q$ et $\bar N$ panier par panier n'apporte rien : le gain
+obtenu dans l'échantillon ($-1$ à $-2\,\%$) devient une perte hors échantillon ($+1$ à
+$+7\,\%$), sans jamais être significativement meilleur. L'ADCC sur copule gaussienne
 ainsi modifié est la meilleure prévision de l'étude à tous les horizons. Au-delà de
 2 ans, elle n'est toutefois pas distinguable de la corrélation historique des 3
 dernières années, qui en est une approximation simple et défendable.
@@ -2439,7 +2592,11 @@ an). Les 20 paniers le confirment (section~\ref{subsec:cible_mobile}) :
   \item à âge moyen égal (environ 1,5 an), des poids exponentiels de demi-vie un an font
         un peu mieux qu'une fenêtre plate de 3 ans (RMSE de 1 à 5\,\% plus faible,
         significativement pour 2 à 9 paniers jusqu'à 6 mois) et suppriment l'effet
-        fantôme ; une demi-vie de 2 ans n'apporte rien de plus.
+        fantôme ; une demi-vie de 2 ans n'apporte rien de plus ;
+  \item calibrer des demi-vies distinctes pour $\bar Q$ et $\bar N$ panier par panier
+        réduit la RMSE de 1 à 2\,\% dans l'échantillon mais l'augmente de 1 à 7\,\%
+        hors échantillon (section~\ref{subsubsec:demi_vies}) : la demi-vie doit être
+        fixée pour tout l'univers, pas ajustée panier par panier.
 \end{itemize}
 
 \subsection{Recommandations}
@@ -2495,9 +2652,11 @@ donc du produit.
 \subsection{Prochaines étapes}
 
 \begin{enumerate}
-  \item \textbf{Demi-vie du niveau de long terme} : tester des demi-vies plus courtes
-        (6 et 9 mois) et une demi-vie choisie hors échantillon à chaque ré-estimation, en
-        minimisant l'erreur de prévision passée à la maturité du produit.
+  \item \textbf{Demi-vie du niveau de long terme} : la calibration panier par panier de
+        demi-vies distinctes pour $\bar Q$ et $\bar N$ sur-apprend
+        (section~\ref{subsubsec:demi_vies}). Reste à tester une demi-vie commune à tout
+        l'univers, estimée hors échantillon sur l'ensemble des paniers, ou une
+        calibration par panier rappelée vers un an.
   \item \textbf{Paniers du desk} : étendre le backtest aux paniers du fichier
         \texttt{BBVA BASKET AUTOCALL.xlsx}, en traitant les paniers multi-places
         (rendements sur plusieurs jours ou covariance corrigée des retards, après un
