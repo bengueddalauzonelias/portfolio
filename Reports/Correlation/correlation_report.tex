@@ -120,20 +120,22 @@ La littérature empirique et nos propres observations
 (figure~\ref{fig:correl_realisee}) font ressortir plusieurs propriétés de la
 corrélation entre actions, que tout modèle de pricing devrait respecter :
 \begin{itemize}
-  \item \textbf{elle varie dans le temps} : la corrélation annuelle de LVMH/Hermès
-        passe de $0{,}10$ en 2014 à $0{,}85$ en 2022, ce qui remet en cause
+  \item \textbf{elle varie dans le temps} : sur les 30 paires de nos paniers, l'écart
+        entre la plus faible et la plus forte corrélation annuelle est en médiane de
+        $0{,}54$ (de $0{,}35$ à $0{,}91$ selon les paires), ce qui remet en cause
         l'hypothèse d'une corrélation constante ;
   \item \textbf{elle revient à la moyenne} : après un choc, la corrélation tend à
         revenir vers un niveau de long terme, ce qui justifie d'utiliser des niveaux
         différents selon l'horizon. Ce niveau peut lui-même se déplacer durablement :
-        changement de régime de LVMH/Hermès vers 2015, et baisse continue de
-        Total/Air Liquide, dont la corrélation des 3 dernières années passe d'environ
-        $0{,}7$ en 2012--2013 à $0{,}15$ en 2026 (figure~\ref{fig:cible_niveau}) ;
+        la corrélation des 3 dernières années de Total/Air Liquide passe d'environ
+        $0{,}7$ en 2012--2013 à $0{,}15$ en 2026, celle d'Orange/Sanofi d'environ
+        $0{,}55$ en 2011--2017 à $0{,}2$ (figure~\ref{fig:cible_niveau}) ;
   \item \textbf{elle est asymétrique} : elle augmente davantage après des baisses
         conjointes qu'après des hausses de même ampleur (Longin et Solnik, 2001 ;
         Ang et Chen, 2002), ce qui est précisément le scénario défavorable pour un
         Worst-of. Sur nos paniers, cet effet est significatif pour 16 paniers sur 20
-        (section~\ref{subsec:adcc}) ;
+        (section~\ref{subsec:adcc}), et la dépendance de queue est plus forte à la
+        baisse qu'à la hausse pour 29 paires sur 30 (section~\ref{subsec:copules}) ;
   \item \textbf{elle dépend de la mesure} : pour des titres cotés sur des places
         aux horaires de clôture différents, la non-synchronisation des prix biaise
         à la baisse la corrélation mesurée sur des rendements quotidiens (effet Epps).
@@ -375,18 +377,22 @@ des prochaines étapes (section~\ref{sec:synthese}).
 
 \subsection{Propriétés des rendements}
 
-Les tests préalables sont menés sur la paire LVMH/Hermès (notebook
-\texttt{correlation.ipynb}, script \texttt{correlation\_tests.py}).
+Les tests préalables sont menés sur les 23 actions, les 30 paires distinctes et les
+20 paniers de l'étude (notebook \texttt{preliminary\_tests.ipynb}, scripts
+\texttt{preliminary\_tests.py} et \texttt{correlation\_tests.py}). Une paire commune à
+deux paniers n'est testée qu'une fois. Les $p$-values sont corrigées par
+Benjamini--Hochberg à $5\,\%$ (section~\ref{subsec:tests}).
 
 \paragraph{Lois marginales.}
-Les rendements quotidiens présentent des queues épaisses (excès de kurtosis de
-$4{,}9$ pour LVMH et $6{,}3$ pour Hermès, normalité rejetée par le test de
-Jarque--Bera) et une forte hétéroscédasticité conditionnelle. Le test de Ljung--Box ne
-détecte que peu d'autocorrélation des rendements eux-mêmes ($p = 0{,}02$ pour LVMH,
-$0{,}23$ pour Hermès), mais rejette massivement l'absence d'autocorrélation des
-rendements au carré ($p < 10^{-150}$), de même que le test ARCH-LM d'Engle
-($p < 10^{-60}$). Un GARCH(1,1) à innovations de Student donne une persistance
-$\alpha + \beta \approx 0{,}99$ et $\nu \approx 5$ degrés de liberté.
+Les rendements quotidiens présentent des queues épaisses : l'excès de kurtosis va de
+$4{,}1$ à $14{,}9$ selon les actions (médiane $7{,}9$), et la normalité est rejetée par
+le test de Jarque--Bera pour les 23 actions. Le test de Ljung--Box détecte une faible
+autocorrélation des rendements eux-mêmes pour 19 actions sur 23, mais rejette
+massivement l'absence d'autocorrélation des rendements au carré pour les 23
+($p < 10^{-37}$ pour toutes), de même que le test ARCH-LM d'Engle ($p < 10^{-27}$). Un
+GARCH(1,1) à innovations de Student donne une persistance $\alpha + \beta$ comprise
+entre $0{,}969$ et $0{,}998$ (médiane $0{,}990$) et entre $3{,}9$ et $7{,}0$ degrés de
+liberté (médiane $5{,}2$).
 
 La volatilité variant fortement dans le temps, les tests sur des rendements bruts
 rejettent trop souvent la constance de la corrélation. Les tests de dépendance sont
@@ -403,31 +409,37 @@ rendements sur plusieurs jours, ou une covariance corrigée des retards
 $\gamma_{XY}(-1) + \gamma_{XY}(0) + \gamma_{XY}(+1)$ (Burns, Engle et Mezrich, 1998).
 
 Toutes nos actions cotant sur Euronext Paris et clôturant au même instant, ce biais
-devrait être absent. Nous l'avons vérifié en calculant la corrélation de LVMH/Hermès
-sur des rendements non chevauchants de $h$ jours (tableau~\ref{tab:horizon}).
+devrait être absent. Nous l'avons vérifié en calculant, pour chacune des 30 paires, la
+corrélation sur des rendements non chevauchants de $h$ jours
+(tableau~\ref{tab:horizon}).
 
 \begin{table}[H]
 \centering
-\begin{tabular}{cccc}
+\small
+\begin{tabular}{lcccccc}
   \hline
-  Horizon (jours) & Observations & Corrélation & IC à 95\,\% (Fisher) \\
+  Horizon (jours) & 1 & 2 & 5 & 10 & 20 & 60 \\
   \hline
-  1  & 5\,588 & 0,605 & [0,59 ; 0,62] \\
-  2  & 2\,794 & 0,619 & [0,60 ; 0,64] \\
-  5  & 1\,117 & 0,599 & [0,56 ; 0,64] \\
-  10 & 558    & 0,609 & [0,55 ; 0,66] \\
-  20 & 279    & 0,556 & [0,47 ; 0,63] \\
-  60 & 93     & 0,605 & [0,46 ; 0,72] \\
+  Observations par paire                       & 5\,608 & 2\,804 & 1\,121 & 560 & 280 & 93 \\
+  Corrélation médiane                          & 0,527 & 0,521 & 0,525 & 0,561 & 0,517 & 0,528 \\
+  Écart médian à la corrélation quotidienne    & --    & $+0{,}003$ & $-0{,}008$ & $+0{,}023$ & $-0{,}015$ & $-0{,}016$ \\
+  Paires au-dessus de la corrélation quotidienne & --  & 17 & 12 & 24 & 11 & 11 \\
+  Paires dont l'IC à 95\,\% exclut la valeur quotidienne & -- & 5 & 7 & 9 & 3 & 7 \\
   \hline
 \end{tabular}
-\caption{Corrélation LVMH/Hermès selon l'horizon des rendements.}
+\caption{Corrélation selon l'horizon des rendements, sur les 30 paires des 20 paniers
+(intervalle de confiance de Fisher).}
 \label{tab:horizon}
 \end{table}
 
-La corrélation est stable autour de $0{,}60$ de 1 à 60 jours, et tous les intervalles
-de confiance contiennent la valeur quotidienne : il n'y a pas de biais de
-synchronisation. Nous utilisons donc les rendements quotidiens, qui fournissent cinq
-fois plus d'observations que les rendements hebdomadaires. Pour les paniers
+Un effet Epps ferait croître la corrélation avec l'horizon, pour toutes les paires. Ce
+n'est pas le cas : la corrélation médiane reste entre $0{,}52$ et $0{,}56$ de 1 à
+60 jours, les écarts à la valeur quotidienne vont dans les deux sens (au-dessus pour 11
+à 24 paires selon l'horizon) et la valeur quotidienne n'est hors de l'intervalle de
+confiance que pour 3 à 9 paires sur 30. Le seul écart un peu systématique, à 10 jours
+($+0{,}02$ en médiane), disparaît à 20 et 60 jours. Il n'y a donc pas de biais de
+synchronisation. Nous utilisons les rendements quotidiens, qui fournissent cinq fois
+plus d'observations que les rendements hebdomadaires. Pour les paniers
 multi-places du desk, ce test devra être refait, et complété par un test de
 Ljung--Box sur les corrélations croisées retardées (test de Haugh, 1976), qui détecte
 directement l'effet de retard d'une place sur l'autre.
@@ -613,12 +625,15 @@ vie du produit :
         constante qu'un pricer aurait réellement pu utiliser.
 \end{itemize}
 
-La figure~\ref{fig:correl_realisee} montre, pour LVMH/Hermès et BNP/SocGen, la
-corrélation réalisée sur le dernier mois, la dernière année et les cinq dernières
-années, comparée à la constante sur tout l'historique. Sur un mois, la corrélation
-réalisée est essentiellement du bruit. Sur un à cinq ans, le bruit est faible et ce
-qui reste est le mouvement lent de la corrélation elle-même. La corrélation à
-utiliser pour le pricing dépend donc de la maturité du produit.
+La figure~\ref{fig:correl_realisee} montre, pour un panier dont la corrélation dérive
+(Total/Air Liquide) et un panier stable (BNP/SocGen), la corrélation réalisée sur le
+dernier mois, la dernière année et les cinq dernières années, comparée à la constante
+sur tout l'historique. Sur un mois, la corrélation réalisée est essentiellement du
+bruit. Sur un à cinq ans, le bruit est faible et ce qui reste est le mouvement lent de
+la corrélation elle-même : celle de Total/Air Liquide sur 5 ans passe d'environ
+$0{,}7$ en 2010--2015 à $0{,}2$ en 2026, alors que celle de BNP/SocGen reste entre
+$0{,}75$ et $0{,}9$. La corrélation à utiliser pour le pricing dépend donc de la
+maturité du produit.
 
 \begin{figure}[H]
   \centering
@@ -650,13 +665,19 @@ $H_0 : \rho_1 = \dots = \rho_K$,
   \qquad \bar z = \frac{\sum_k (n_k-3)\, z_k}{\sum_k (n_k - 3)}.
 \end{equation}
 
-\paragraph{Résultats sur LVMH/Hermès.}
-Avec des sous-périodes annuelles (22 années, 21 degrés de liberté), on obtient
-$Q = 490$ sur les rendements bruts et $Q = 429$ sur les résidus GARCH, soit des
-$p$-values de l'ordre de $10^{-90}$ et $10^{-77}$ : la constance est très largement
-rejetée. La corrélation annuelle va de $0{,}10$ (2014) à $0{,}85$ (2022), avec un
-changement de niveau net vers 2015 : environ $0{,}5$ avant, environ $0{,}75$ après. Une
-corrélation historique unique sur vingt ans mélangerait donc deux régimes.
+\paragraph{Résultats sur les 30 paires.}
+Avec des sous-périodes annuelles (22 années, 21 degrés de liberté), la constance est
+rejetée pour les 30 paires, sur les rendements bruts comme sur les résidus GARCH. La
+statistique médiane vaut $Q = 275$ sur les rendements bruts et $Q = 238$ sur les
+résidus, pour une valeur critique de 33 à $5\,\%$ ; la plus faible vaut 120, et la plus
+grande $p$-value est inférieure à $10^{-15}$. L'écart entre la plus faible et la plus
+forte corrélation annuelle des résidus va de $0{,}35$ (BNP/Crédit Agricole, entre
+$0{,}57$ et $0{,}92$) à $0{,}91$ (LVMH/Total, de $0{,}69$ en 2010 à $-0{,}23$ en 2026),
+avec une médiane de $0{,}54$.
+Plusieurs paires changent durablement de niveau : la corrélation annuelle de
+Total/Air Liquide est de $0{,}6$ à $0{,}8$ jusqu'en 2015 et de $0{,}2$ à $0{,}3$ depuis
+2021. Une corrélation historique unique sur vingt ans mélangerait donc des régimes
+différents.
 
 \paragraph{Limite.}
 La loi $\chi^2$ suppose des rendements i.i.d. gaussiens. Avec des queues épaisses et
@@ -688,29 +709,38 @@ passé. Il est mené sur les résidus standardisés $\varepsilon_t$ d'un GARCH(1
 L'intérêt de ce test est d'éviter le problème de paramètre non identifié du test du
 rapport de vraisemblance du CCC contre le DCC (section~\ref{subsec:dcc}).
 
-\paragraph{Résultats sur LVMH/Hermès.}
-Le tableau~\ref{tab:engle_sheppard} donne le test pour 1, 5 et 10 retards.
+\paragraph{Résultats sur les 20 paniers.}
+Le test est appliqué à chaque panier dans sa version multivariée
+(\texttt{constant\_correlation.engle\_sheppard\_test}) : une seule régression empile
+les produits croisés de toutes les paires du panier. Il est aussi appliqué à chacune
+des 30 paires (tableau~\ref{tab:engle_sheppard}).
 
 \begin{table}[H]
 \centering
-\begin{tabular}{cccc}
+\begin{tabular}{lccc}
   \hline
-  Retards $s$ & Statistique & Degrés de liberté & $p$-value \\
+  Retards $s$ & 1 & 5 & 10 \\
   \hline
-  1  & 23,3 & 2  & $9 \times 10^{-6}$ \\
-  5  & 33,1 & 6  & $1 \times 10^{-5}$ \\
-  10 & 47,1 & 11 & $2 \times 10^{-6}$ \\
+  Paniers où la constance est rejetée (sur 20) & 4 & 11 & 12 \\
+  Paires où la constance est rejetée (sur 30)  & 7 & 16 & 18 \\
   \hline
 \end{tabular}
-\caption{Test d'Engle--Sheppard sur les résidus GARCH de LVMH/Hermès.}
+\caption{Test d'Engle--Sheppard sur les résidus GARCH : nombre de rejets à $5\,\%$
+après correction de Benjamini--Hochberg.}
 \label{tab:engle_sheppard}
 \end{table}
 
-La constance de la corrélation conditionnelle est rejetée quel que soit le nombre de
-retards : la corrélation d'aujourd'hui est prévisible à partir des chocs passés. Le
-test est implémenté pour un nombre quelconque d'actions
-(\texttt{constant\_correlation.engle\_sheppard\_test}) mais n'a été appliqué qu'à
-LVMH/Hermès ; l'étendre aux 20 paniers est immédiat.
+Avec 5 à 10 retards, la constance de la corrélation conditionnelle est rejetée pour un
+peu plus de la moitié des paniers (11 à 12 sur 20), de façon très nette pour certains
+($p < 10^{-10}$ pour Total/Air Liquide à 5 retards) : la corrélation d'aujourd'hui y
+est prévisible à partir des chocs passés. Le test ne rejette ni à 5 ni à 10 retards
+pour 8 paniers : la plupart des paniers les plus corrélés (BNP/SocGen,
+BNP/SocGen/Crédit Agricole, Airbus/Safran, Schneider/Legrand, LVMH/Kering), ainsi que
+Capgemini/Dassault Systèmes, L'Oréal/Pernod et Sanofi/BNP. Il ne porte que sur la prévisibilité à court
+terme (10 jours au plus) et a peu de puissance contre des mouvements lents du niveau,
+que le test de Fisher détecte au contraire pour toutes les paires. Le rapport de
+vraisemblance du CCC contre le DCC (section~\ref{subsec:dcc}), qui teste la même
+hypothèse sur toute la dynamique, rejette la constance pour les 20 paniers.
 
 \subsubsection{Test de Monte Carlo sur les 20 paniers}
 
@@ -742,17 +772,47 @@ statistique observée est trop grande.}
 \end{table}
 
 \paragraph{Validité des tests.}
-Sur 40 historiques artificiels de LVMH/Hermès simulés sous $H_0$, les tests rejettent
-dans 0 à 2\,\% des cas, en dessous du seuil nominal de 5\,\%. Ils sont donc valides
-mais conservateurs : sur chaque historique artificiel, la vraie corrélation est
+Pour vérifier la taille des tests, 5 historiques artificiels de chacun des 20 paniers
+(100 au total) sont simulés sous $H_0$, puis soumis à toute la procédure : estimation
+des GARCH, 200 simulations, tests (notebook \texttt{preliminary\_tests.ipynb}). Un test
+valide rejette au plus dans $5\,\%$ des cas.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcccccccc}
+  \hline
+  Test & 1 m & 2 m & 3 m & 6 m & 1 an & 2 ans & 3 ans & 5 ans \\
+  \hline
+  RMSE, constante dans l'échantillon & 6 & 3 & 4 & 0 & 1 & 2 & 1 & 0 \\
+  RMSE, fenêtre croissante           & 9 & 10 & 11 & 6 & 2 & 1 & 0 & 0 \\
+  RMSE, fenêtre glissante 1 an       & 5 & 3 & 3 & 0 & 0 & 0 & 1 & 1 \\
+  RMSE, fenêtre glissante 5 ans      & 8 & 5 & 7 & 2 & 2 & 1 & 2 & 2 \\
+  Statistique de Fisher $Q$          & 8 & 3 & 2 & 0 & 0 & 1 & 0 & 2 \\
+  \hline
+\end{tabular}
+\caption{Taux de rejet à $5\,\%$ (en \%) sur 100 historiques simulés sous $H_0$, sans
+correction pour tests multiples.}
+\label{tab:taille_mc}
+\end{table}
+
+Au-delà de 6 mois, les tests rejettent dans 0 à 2\,\% des cas : ils sont valides et
+conservateurs. Sur chaque historique artificiel, la vraie corrélation est en effet
 ré-estimée comme la corrélation glissante de cet historique, ce qui ajoute un an de
 bruit d'estimation et laisse la corrélation bouger plus que dans le vrai processus.
-Une absence de rejet est donc un argument faible.
+Une absence de rejet y est donc un argument faible. Jusqu'à 3 mois, en revanche, les
+tests rejettent trop souvent : jusqu'à 8\,\% pour la statistique de Fisher et 9 à
+11\,\% pour la RMSE de la fenêtre croissante. L'excès est concentré sur quelques
+paniers : 18\,\% de rejets en moyenne sur tous les tests et horizons pour
+Schneider/Legrand, 6 à 7\,\% pour Airbus/Safran, Airbus/Safran/Thales et
+Vinci/Bouygues/Saint-Gobain, contre 0 à 4\,\% pour les 16 autres. Les rejets aux
+horizons courts sont donc à lire avec prudence.
 
 \paragraph{Lecture.}
 $H_0$ est compatible avec les données pour la plupart des paniers. Elle est rejetée
 pour au plus 5 paniers sur 20 à 1 mois, 0 à 2 au-delà de 2 mois et presque jamais
-au-delà d'un an. Tous les rejets vont dans le même sens : la corrélation réalisée
+au-delà d'un an. Une partie des rejets à 1 mois peut s'expliquer par la taille
+excessive des tests à cet horizon. Tous les rejets vont dans le même sens : la corrélation réalisée
 varie \emph{plus} que ne l'implique la corrélation glissante sur un an. Les
 statistiques observées dépassent leur médiane sous $H_0$ de 2 à 9\,\% entre 1 et
 6 mois, et de 0 à 5\,\% entre 1 et 5 ans : la corrélation a des mouvements infra-annuels
@@ -839,9 +899,10 @@ Le choix de $L$ résulte d'un arbitrage biais--variance :
   \item une \textbf{fenêtre longue} donne une estimation plus stable, mais réagit
         lentement et mélange des régimes de marché différents.
 \end{itemize}
-La figure~\ref{fig:correl_realisee} illustre cet arbitrage : sur LVMH/Hermès, la
-corrélation sur 1 an passe sous $0{,}1$ en 2015, alors que la corrélation sur 5 ans
-reste autour de $0{,}4$.
+La figure~\ref{fig:correl_realisee} illustre cet arbitrage : sur Total/Air Liquide, la
+corrélation sur 1 an tombe de $0{,}64$ fin 2020 à $0{,}19$ fin 2021, alors que la
+corrélation sur 5 ans reste au-dessus de $0{,}5$ ; en 2026, la première passe sous zéro
+quand la seconde vaut encore $0{,}2$.
 
 \paragraph{Résultats.}
 Les fenêtres sont comparées sur les mêmes dates, à partir de 5 ans d'historique
@@ -871,12 +932,16 @@ l'horizon (figure~\ref{fig:rolling_rmse}).
   \item \textbf{Diebold--Mariano} : les fenêtres glissantes ne battent
         significativement la fenêtre croissante que pour 6 à 10 paniers sur 20 entre
         1 et 3 mois, et pour aucun à 1 an.
-  \item \textbf{Comparaison avec $H_0$} : sur des historiques artificiels où $H_0$ est
-        vraie, la fenêtre d'un an bat significativement la fenêtre croissante dans
-        92 à 100\,\% des cas entre 1 et 3 mois. Sur les données réelles, le gain est
-        bien plus faible (ratio médian de RMSE de $0{,}89$ à $0{,}93$). Une grande partie
-        des variations de la corrélation glissante sur un an est donc du bruit
-        d'estimation, ou se résorbe en quelques mois.
+  \item \textbf{Comparaison avec $H_0$} : sur 100 historiques artificiels des
+        20 paniers où $H_0$ est vraie, la fenêtre d'un an bat significativement la
+        fenêtre croissante dans 56 à 65\,\% des cas entre 1 et 3 mois (contre 30 à
+        50\,\% des paniers sur les données réelles), et n'est presque jamais
+        significativement moins bonne à ces horizons. Sur les données réelles, le gain
+        est aussi plus faible en ampleur (ratio médian de RMSE de $0{,}89$ à $0{,}93$).
+        Une partie des variations de la corrélation glissante sur un an est donc du
+        bruit d'estimation, ou se résorbe en quelques mois. Les tests de Monte Carlo
+        de cette section ont une taille correcte au-delà de 1 mois (0 à 4\,\% de
+        rejets sous $H_0$), et de 3 à 9\,\% à 1 mois.
   \item \textbf{Mincer--Zarnowitz} : les pentes vont de $0{,}6$--$0{,}8$ à 1 mois à
         $0{,}15$--$0{,}3$ à 5 ans : comme l'EWMA, les corrélations glissantes
         sur-réagissent, d'autant plus que l'horizon est long.
@@ -1009,9 +1074,9 @@ Le poids d'une observation est divisé par deux au bout de
   $\lambda$ & Demi-vie (jours ouvrés) & Remarque \\
   \hline
   $0{,}94$   & $\approx 11$  & valeur RiskMetrics \\
-  $0{,}978$  & $\approx 31$  & minimum (LVMH/Hermès) \\
+  $0{,}978$  & $\approx 31$  & minimum sur les 20 paniers \\
   $0{,}992$  & $\approx 86$  & médiane de nos calibrations \\
-  $0{,}9955$ & $\approx 154$ & maximum (Sanofi/BNP) \\
+  $0{,}9955$ & $\approx 154$ & maximum sur les 20 paniers \\
   \hline
 \end{tabular}
 \caption{Demi-vie des observations selon $\lambda$.}
@@ -1066,8 +1131,8 @@ d'affiner le maximum entre deux points de la grille, mais le gain est négligeab
 devant l'incertitude d'estimation.
 
 \paragraph{Résultats.}
-Dans l'échantillon, $\lambda$ va de $0{,}978$ (LVMH/Hermès) à $0{,}9955$
-(Sanofi/BNP), avec une médiane de $0{,}992$ : des demi-vies de 31 à 154 jours ouvrés,
+Dans l'échantillon, $\lambda$ va de $0{,}978$ à $0{,}9955$ selon les paniers, avec une
+médiane de $0{,}992$ : des demi-vies de 31 à 154 jours ouvrés,
 86 jours en médiane. Hors échantillon, les valeurs ré-estimées varient davantage au
 cours du temps, de $0{,}946$ à $0{,}9995$ selon les paniers et les dates. Ces valeurs
 sont nettement supérieures à celle de RiskMetrics, calibrée pour prévoir le risque à
@@ -1083,10 +1148,10 @@ l'horizon $H$,
   - \rho^{\text{real}}_{s,H} \big)^2,
 \end{equation}
 est plus lent : en médiane environ $0{,}993$ (demi-vie d'une centaine de jours) à
-1 mois, jusqu'à environ $0{,}996$ (demi-vie de l'ordre de 180 jours) à 2--3 ans. Sur
-LVMH/Hermès, le $\lambda$ choisi sur l'erreur de prévision à un an vaut $0{,}998$
-(demi-vie d'environ un an), contre $0{,}978$ par vraisemblance. Pour le pricing,
-$\lambda$ doit donc être choisi en fonction de la maturité du produit.
+1 mois, jusqu'à environ $0{,}996$ (demi-vie de l'ordre de 180 jours) à 2--3 ans, contre
+$0{,}992$ par vraisemblance : la demi-vie adaptée à un produit de plusieurs années est
+environ le double de celle que retient la vraisemblance. Pour le pricing, $\lambda$ doit
+donc être choisi en fonction de la maturité du produit.
 
 \subsubsection{Résultats}
 
@@ -1426,15 +1491,27 @@ $\chi^2(2)$ et doit être évaluée à l'aide d'un mélange de lois du $\chi^2$,
 de Davies ou d'un bootstrap. Le test d'Engle--Sheppard
 (section~\ref{subsubsec:engle_sheppard}) contourne cette difficulté.
 
-\paragraph{Résultats sur LVMH/Hermès.}
-Sur les résidus GARCH de LVMH/Hermès, le rapport de vraisemblance vaut 443 pour le CCC
-contre le DCC et 383 pour le CCC contre l'EWMA : même avec une loi de référence
-non standard, la constance est nettement rejetée. Surtout, le DCC bat l'EWMA intégré
-($\alpha + \beta = 1$) avec un rapport de vraisemblance de 60 ($p \approx 10^{-14}$) :
-la corrélation conditionnelle est persistante \emph{mais revient à la moyenne}, avec
-$\alpha + \beta = 0{,}9915$, soit une demi-vie d'environ 80 jours ouvrés. Un test sans
-modèle le confirme : le test de Dickey--Fuller augmenté sur la transformée de Fisher
-de la corrélation glissante sur 63 jours rejette la racine unitaire ($p < 10^{-3}$).
+\paragraph{Résultats sur les 20 paniers.}
+Le CCC, l'EWMA intégré ($\alpha + \beta = 1$) et le DCC sont estimés sur les résidus
+GARCH de chaque panier, avec la même initialisation $Q_0 = \bar Q$
+(\texttt{preliminary\_tests.conditional\_models}).
+\begin{itemize}
+  \item \textbf{CCC contre DCC} : le rapport de vraisemblance vaut 325 en médiane et au
+        moins 69 ; même avec une loi de référence non standard (la valeur critique
+        de la loi $\chi^2(2)$, conservatrice, est de 6), la constance est rejetée pour
+        les 20 paniers. Il en va de même du CCC contre l'EWMA (statistique médiane
+        de 307).
+  \item \textbf{EWMA contre DCC} : le DCC bat l'EWMA pour 18 paniers sur 20 (rapport de
+        vraisemblance médian de 28) : la corrélation conditionnelle est persistante
+        \emph{mais revient à la moyenne}, avec $\alpha + \beta$ entre $0{,}983$ et
+        $0{,}999$ (médiane $0{,}993$, demi-vie d'environ 100 jours ouvrés). Les deux
+        exceptions, L'Oréal/Danone et L'Oréal/Pernod, ont une persistance de
+        $0{,}9994$ (demi-vie de plus de 4 ans) : leur corrélation est presque
+        intégrée, et un EWMA lent la décrit aussi bien.
+  \item \textbf{Test sans modèle} : le test de Dickey--Fuller augmenté sur la
+        transformée de Fisher de la corrélation glissante sur 63 jours rejette la
+        racine unitaire pour les 30 paires ($p < 10^{-3}$ pour toutes).
+\end{itemize}
 
 Le DCC étant stationnaire, il peut aussi servir d'hypothèse nulle à un test de Monte
 Carlo, sur le même principe que pour la corrélation constante : on simule 200
@@ -1503,10 +1580,39 @@ seuil de $5\,\%$.
 
 L'asymétrie est significative pour 16 paniers sur 20 (correction de
 Benjamini--Hochberg à $5\,\%$), avec une statistique médiane de $17{,}7$ et un
-paramètre médian $\gamma \approx 0{,}022$. Elle ne l'est pas pour L'Oréal/Danone,
-LVMH/Hermès, Sanofi/BNP et Schneider/Legrand. Pour LVMH/Hermès, les corrélations
-conditionnelles aux dépassements (Longin et Solnik, 2001) montrent d'ailleurs un excès
-de dépendance surtout du côté des hausses conjointes.
+paramètre médian $\gamma \approx 0{,}022$. Elle ne l'est pas pour quatre paniers de deux
+actions : L'Oréal/Danone, LVMH/Hermès, Sanofi/BNP et Schneider/Legrand.
+
+\paragraph{Corrélations conditionnelles aux dépassements.}
+Un test sans modèle le confirme. La corrélation conditionnelle aux dépassements
+(Longin et Solnik, 2001) est la corrélation des rendements standardisés sur les seuls
+jours où les deux sont inférieurs à $-q$ écarts-types (baisses conjointes) ou
+supérieurs à $q$ (hausses conjointes). Elle est comparée à la même statistique pour une
+loi normale bivariée de même corrélation, qui décroît avec $q$.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccc}
+  \hline
+  & \multicolumn{2}{c}{$q = 0{,}5$} & \multicolumn{2}{c}{$q = 1$} \\
+  & baisses & hausses & baisses & hausses \\
+  \hline
+  Médiane, données       & 0,50 & 0,47 & 0,55 & 0,52 \\
+  Médiane, loi normale   & 0,24 & 0,24 & 0,20 & 0,20 \\
+  Paires au-dessus de la loi normale (sur 30) & 30 & 30 & 30 & 30 \\
+  \hline
+  Paires où baisses $>$ hausses (sur 30) & \multicolumn{2}{c}{25} & \multicolumn{2}{c}{20} \\
+  \hline
+\end{tabular}
+\caption{Corrélations conditionnelles aux dépassements sur les 30 paires.}
+\label{tab:exceedance}
+\end{table}
+
+Pour toutes les paires, les mouvements conjoints de grande ampleur sont bien plus
+corrélés que sous une loi normale, dans les deux sens : l'écart à la loi normale est
+d'environ $+0{,}25$ à $+0{,}30$. L'asymétrie s'ajoute à cet effet, plus faiblement : la
+corrélation des baisses conjointes dépasse celle des hausses pour 25 paires sur 30 à
+$q = 0{,}5$ et 20 à $q = 1$, d'environ $0{,}04$ en médiane.
 
 \subsection{Copules}
 \label{subsec:copules}
@@ -1559,10 +1665,39 @@ Le test du rapport de vraisemblance de la copule de Student contre la copule
 gaussienne ($H_0 : 1/\nu = 0$, même mélange de lois du $\chi^2$) rejette la copule
 gaussienne pour les 20 paniers, avec une statistique médiane de 163. Le nombre de
 degrés de liberté médian est $\nu \approx 7{,}9$ : les mouvements extrêmes conjoints
-sont nettement plus fréquents que sous une copule gaussienne. Sur LVMH/Hermès, une
-copule de Student statique estimée sur les rangs donne $\nu \approx 5$ et une
-dépendance de queue asymptotique de $0{,}29$, et reproduit bien mieux que la copule
-gaussienne la dépendance de queue empirique à 5 et 10\,\%.
+sont nettement plus fréquents que sous une copule gaussienne.
+
+\paragraph{Dépendance de queue empirique.}
+Sur les rangs des résidus GARCH des 30 paires, la dépendance de queue empirique
+$\hat\lambda_L(q) = \mathbb{P}(U < q, V < q)/q$ est supérieure à celle de la copule
+gaussienne de même corrélation pour les 30 paires, à 10\,\% comme à 5\,\%
+(tableau~\ref{tab:queues}). Elle est aussi plus forte dans la queue basse que dans la
+queue haute pour 29 paires sur 30 : les chutes extrêmes conjointes, celles qui activent
+le put d'un Worst-of, sont les plus sous-estimées par la loi normale.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcc}
+  \hline
+  & $q = 10\,\%$ & $q = 5\,\%$ \\
+  \hline
+  Queue basse, médiane         & 0,40 & 0,34 \\
+  Queue haute, médiane         & 0,35 & 0,27 \\
+  Copule gaussienne, médiane   & 0,32 & 0,24 \\
+  \hline
+\end{tabular}
+\caption{Dépendance de queue empirique des résidus GARCH, médiane sur les 30 paires.}
+\label{tab:queues}
+\end{table}
+
+Une copule de Student statique, estimée sur les rangs avec la corrélation tirée du
+$\tau$ de Kendall, est préférée à la copule gaussienne pour les 30 paires (rapport de
+vraisemblance d'au moins 95), avec $\nu$ entre $3{,}8$ et $8{,}4$ (médiane $5{,}9$) et
+une dépendance de queue asymptotique de $0{,}08$ à $0{,}56$ (médiane $0{,}18$). Le
+$\nu$ plus élevé de l'ADCC ($\approx 8$) s'explique par la dynamique : une corrélation
+qui varie dans le temps produit à elle seule une partie des mouvements extrêmes
+conjoints, que la copule statique doit attribuer à ses queues. Symétrique, la copule
+de Student ne reproduit pas l'écart entre les deux queues.
 
 \subsection{Évaluation des modèles DCC}
 \label{subsec:dcc_evaluation}
@@ -2328,8 +2463,13 @@ La figure~\ref{fig:cible_niveau} montre les trois niveaux de long terme. La fen�
 L'Oréal/Pernod, le pic de 2016 ($0{,}72$) se maintient jusqu'à fin 2017 et le niveau
 chute ensuite à $0{,}60$ en quelques mois, alors que les poids exponentiels le font
 décroître dès 2017. En fin d'échantillon, la moyenne de tout le passé vaut $0{,}48$ pour
-Total/Air Liquide, contre $0{,}11$ à $0{,}15$ pour les niveaux mobiles, et $0{,}61$ pour
-LVMH/Hermès, contre $0{,}73$. La figure~\ref{fig:cible_exemple} montre l'effet sur la prévision à un an.
+Total/Air Liquide, contre $0{,}11$ à $0{,}14$ pour les niveaux mobiles, et $0{,}41$ pour
+Orange/Sanofi, contre $0{,}22$ à $0{,}26$. Pour un panier stable comme BNP/SocGen, les
+trois niveaux restent proches ($0{,}75$ à $0{,}82$). La figure~\ref{fig:cible_exemple}
+montre l'effet sur la prévision à un an : pour Total/Air Liquide, la cible fixe continue
+de prévoir $0{,}4$ à $0{,}6$ quand la corrélation réalisée est tombée à $0{,}2$, et pour
+L'Oréal/Pernod, elle reste ancrée sous la corrélation réalisée pendant toute la
+période 2008--2016.
 
 \begin{figure}[H]
   \centering
@@ -2358,9 +2498,11 @@ dernières années, qui en est une approximation simple et défendable.
 \subsection{Réponses aux trois questions}
 
 \paragraph{La corrélation est-elle constante ?}
-Non. Les tests de Fisher et d'Engle--Sheppard rejettent très largement la constance
-sur LVMH/Hermès, et la corrélation annuelle de cette paire varie de $0{,}10$ à
-$0{,}85$. En revanche, la variabilité de la corrélation réalisée est, pour la plupart
+Non. Le test de Fisher rejette la constance pour les 30 paires des 20 paniers, dont la
+corrélation annuelle varie en médiane de $0{,}54$ entre sa plus faible et sa plus forte
+valeur ; le rapport de vraisemblance du CCC contre le DCC la rejette pour les
+20 paniers, et le test d'Engle--Sheppard pour 11 à 12 d'entre eux. En revanche, la
+variabilité de la corrélation réalisée est, pour la plupart
 des paniers, compatible avec celle de la corrélation glissante sur un an : $H_0$ n'est
 rejetée que pour au plus 5 paniers sur 20 à 1 mois, et presque jamais au-delà d'un an.
 
@@ -2424,12 +2566,13 @@ essentiellement $\bar r_{ij,t}$.
 
 Le résultat central de cette étude est que le choix déterminant n'est pas la dynamique
 de court terme mais le niveau de long terme vers lequel la prévision revient.
-L'étude détaillée de LVMH/Hermès, dont la corrélation passe d'environ $0{,}5$ à environ
-$0{,}75$ vers 2015, l'avait suggéré : les modèles ancrés sur tout l'historique
-(corrélation sur tout le passé, DCC, changement de régime markovien, copule de Student
-statique) y sont restés biaisés d'environ $-0{,}15$ pendant des années, alors que la
-fenêtre glissante de 3 ans avait la RMSE la plus faible sur 2008--2026 ($0{,}138$ à un
-an). Les 20 paniers le confirment (section~\ref{subsec:cible_mobile}) :
+Les modèles à cible fixe l'avaient suggéré : avec $\varphi \approx 0{,}99$, leur
+prévision à 3 ans est presque entièrement la moyenne de tout le passé, et, simulés comme
+processus générateurs, ils sous-estiment la dispersion de la corrélation réalisée à
+5 ans (RMSE observée de $1{,}30$ à $1{,}45$ fois sa médiane simulée). Les paniers dont
+le niveau dérive le montrent directement : pour Total/Air Liquide, la moyenne de tout
+le passé vaut encore $0{,}48$ fin 2026 quand la corrélation des dernières années est
+tombée à $0{,}15$. Les 20 paniers le confirment (section~\ref{subsec:cible_mobile}) :
 \begin{itemize}
   \item passer de la moyenne de tout le passé à un niveau mobile réduit la RMSE des cinq
         modèles DCC de 12 à 16\,\% à 1 an et de 18 à 20\,\% à 5 ans, sans paramètre
@@ -2502,10 +2645,13 @@ donc du produit.
         \texttt{BBVA BASKET AUTOCALL.xlsx}, en traitant les paniers multi-places
         (rendements sur plusieurs jours ou covariance corrigée des retards, après un
         test de Haugh sur les corrélations croisées).
-  \item \textbf{Test d'Engle--Sheppard} : l'appliquer aux 20 paniers, et non plus
-        seulement à LVMH/Hermès.
+  \item \textbf{Taille des tests aux horizons courts} : les tests de Monte Carlo de la
+        constante rejettent jusqu'à 9 à 11\,\% des historiques simulés sous $H_0$
+        jusqu'à 3 mois, surtout pour Schneider/Legrand
+        (tableau~\ref{tab:taille_mc}). Identifier la cause (historique plus court,
+        queues des résidus) et calibrer la valeur critique sur la taille observée.
   \item \textbf{Impact prix} : mesurer l'effet de l'écart entre la cible fixe et le
-        niveau mobile ($0{,}48$ contre $0{,}11$ à $0{,}15$ pour Total/Air Liquide fin 2026)
+        niveau mobile ($0{,}48$ contre $0{,}11$ à $0{,}14$ pour Total/Air Liquide fin 2026)
         et de la marge de prudence sur les prix d'autocalls Worst-of représentatifs.
   \item \textbf{Intégration} : remplacer la corrélation unique de
         \texttt{DEFINITION.UNIVERSALCORRELATION} par une corrélation dépendant de la

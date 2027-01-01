@@ -1,6 +1,6 @@
 # Figures of the correlation report (correlation_report.tex), written to Reports/Correlation/figures :
-# - constant.png, rolling_rmse.png, ewma_vs_realised.png, dcc_rmse.png : extracted from the executed notebooks of
-#   Models/Correlation (run them first) ;
+# - rolling_rmse.png, dcc_rmse.png : extracted from the executed notebooks of Models/Correlation (run them first) ;
+# - constant.png, ewma_vs_realised.png : realised correlation by horizon and EWMA forecast, on two example baskets ;
 # - cible_poids.png, cible_rmse.png, cible_niveau.png, cible_exemple.png : (A)DCC with moving long-run targets, from the
 #   caches of dcc_correlation.ipynb (dcc_results*.pkl).
 import base64, json, os, pickle, sys, warnings
@@ -45,11 +45,8 @@ def notebook_figure(notebook, source_start, name):
     raise ValueError(f"{notebook} : no cell starting with {source_start!r}")
 
 
-notebook_figure("constant_correlation.ipynb", 'SHADES = {"1m"', "constant.png")
 notebook_figure("rolling_correlation.ipynb", "x = np.array(list(HORIZONS.values())) / 252\nfig, ax = plt.subplots(1, 2",
                 "rolling_rmse.png")
-notebook_figure("ewma_correlation.ipynb", "fig, ax = plt.subplots(1, 2, figsize=(13, 4), sharey=True)",
-                "ewma_vs_realised.png")
 notebook_figure("dcc_correlation.ipynb", "x = np.array(list(HORIZONS.values())) / 252\nfig, ax = plt.subplots(1, 2",
                 "dcc_rmse.png")
 
@@ -58,14 +55,49 @@ notebook_figure("dcc_correlation.ipynb", "x = np.array(list(HORIZONS.values())) 
 # Moving targets
 # ----------------------------------------------------------------------------------------------------------------------
 
+# ----------------------------------------------------------------------------------------------------------------------
+# Realised correlation by horizon, EWMA against the realised correlation
+# ----------------------------------------------------------------------------------------------------------------------
+
+px = pd.read_csv(os.path.join(HERE, "..", "..", "Data", "Equity", "Universe_Daily_AdjClose.csv"), index_col="Date",
+                 parse_dates=True)
+import ewma_correlation as ew          # noqa: E402
+
+SHADES = {"1m": ("#b7d3f5", "réalisée sur le dernier mois"), "1y": ("#2a78d6", "réalisée sur la dernière année"),
+          "5y": ("#0d3f80", "réalisée sur les 5 dernières années")}
+fig, ax = plt.subplots(1, 2, figsize=(13, 4), sharey=True)
+for k, name in enumerate(["Total / Air Liquide", "BNP / SocGen"]):
+    r = cc.basket_returns(px, cc.BASKETS[name])
+    for h, (c, lab) in SHADES.items():
+        ax[k].plot(cc.realised_correlation(r, HORIZONS[h]).iloc[:, 0], color=c, lw=0.7 if h == "1m" else 1.8,
+                   label=lab)
+    ax[k].axhline(r.corr().iloc[0, 1], color="#52514e", ls="--", lw=1.2, label="constante sur tout l'historique")
+    ax[k].set_title(name, fontsize=10); ax[k].set_ylim(-0.4, 1)
+ax[0].set_ylabel("corrélation"); ax[0].legend(loc="lower left", fontsize=8)
+plt.tight_layout(); fig.savefig(os.path.join(OUT, "constant.png"), dpi=200); plt.close(fig)
+
+fig, ax = plt.subplots(1, 2, figsize=(13, 4), sharey=True)
+for k, name in enumerate(["Total / Air Liquide", "L'Oréal / Danone"]):
+    r = cc.basket_returns(px, cc.BASKETS[name])
+    E = cc.fit_garch(r)[1].values
+    ll = [np.sum(ew.daily_correlation_loglik(E, ew.ewma_correlation_path(E, lam))[ew.BURN_IN:]) for lam in ew.GRID]
+    lam = ew.GRID[int(np.argmax(ll))]
+    a, b = r.columns
+    ax[k].plot(cc.realised_correlation(r, 252).iloc[:, 0].shift(-251), color="#0b0b0b", lw=2,
+               label="réalisée sur l'année suivante")
+    ax[k].plot(ew.ewma_forecast(r, lam).iloc[ew.BURN_IN:, 0], color="#2a78d6", lw=1, label=f"EWMA, λ = {lam:.4f}")
+    ax[k].plot(r[a].expanding(504).corr(r[b]), color="#eb6834", lw=1.8, label="constante, fenêtre croissante")
+    ax[k].set_title(name, fontsize=10); ax[k].set_ylim(-0.2, 1)
+ax[0].set_ylabel("corrélation"); ax[0].legend(loc="lower left", fontsize=8)
+plt.tight_layout(); fig.savefig(os.path.join(OUT, "ewma_vs_realised.png"), dpi=200); plt.close(fig)
+
+
 def load(name):
     with open(os.path.join(MODELS, name), "rb") as f:
         return pickle.load(f)
 
 
 V = {"fixed": load("dcc_results.pkl"), "3y": load("dcc_results_qbar756.pkl"), "hl1y": load("dcc_results_qbar_hl252.pkl")}
-px = pd.read_csv(os.path.join(HERE, "..", "..", "Data", "Equity", "Universe_Daily_AdjClose.csv"), index_col="Date",
-                 parse_dates=True)
 BEST = "ADCC-GJR, Gaussian copula"
 for name in cc.BASKETS:                                   # historical 3-year correlation on the same windows
     sums = cc._Sums(cc.basket_returns(px, cc.BASKETS[name]).values)
@@ -121,7 +153,7 @@ for a in ax:
 plt.tight_layout(); fig.savefig(os.path.join(OUT, "cible_rmse.png"), dpi=200); plt.close(fig)
 
 # long-run level corr(Qbar_t) of the Gaussian-copula ADCC
-show = ["Total / Air Liquide", "LVMH / Hermès", "L'Oréal / Pernod", "BNP / SocGen"]
+show = ["Total / Air Liquide", "Orange / Sanofi", "L'Oréal / Pernod", "BNP / SocGen"]
 fig, axes = plt.subplots(2, 2, figsize=(13, 6.4), sharey=True)
 for ax, name in zip(axes.flat, show):
     r = cc.basket_returns(px, cc.BASKETS[name])
@@ -134,6 +166,7 @@ for ax, name in zip(axes.flat, show):
         Q = dc.target_path(Z, w)[0]
         rbar = (Q[:, N:] / np.sqrt(Q[:, i] * Q[:, j])).mean(1)[1:]
         ax.plot(r.index[dc.BURN_IN:], rbar[dc.BURN_IN:], color=c, lw=1.6, label=lab)
+        print(f"{name:22s} {lab:28s} end {rbar[-1]:.3f}")
     ax.set_title(name, fontsize=10)
 for a in axes[:, 0]:
     a.set_ylabel("niveau de long terme")
@@ -142,7 +175,7 @@ plt.tight_layout(); fig.savefig(os.path.join(OUT, "cible_niveau.png"), dpi=200);
 
 # 1-year forecasts on two baskets
 fig, axes = plt.subplots(1, 2, figsize=(13, 4), sharey=True)
-for ax, name in zip(axes, ["Total / Air Liquide", "LVMH / Hermès"]):
+for ax, name in zip(axes, ["Total / Air Liquide", "L'Oréal / Pernod"]):
     f, fe = V["fixed"][name]["forecasts"]["1y"], V["hl1y"][name]["forecasts"]["1y"]
     d = V["fixed"][name]["starts"][:len(f["realised"])]
     ax.plot(d, f["realised"].mean(1), color=C_CONST, lw=1.4, label="réalisée sur l'année suivante")
