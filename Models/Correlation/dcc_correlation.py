@@ -15,7 +15,13 @@
 # qbar_window=L -> rolling targets Qbar_t, Nbar_t = means of z z', n n' over the previous L days [t - L, t) (no look-ahead ;
 # expanding while fewer than L days are available, the first BURN_IN days use the mean over [0, BURN_IN)) ;
 # qbar_window=("ewma", h) -> exponentially weighted means of z z', n n' over all the past days u < t, weights
-# lambda^(t - 1 - u) normalised to 1, lambda = 2^(-1/h) (half-life h days ; the first BURN_IN days as above).
+# lambda^(t - 1 - u) normalised to 1, lambda = 2^(-1/h) (half-life h days ; the first BURN_IN days as above) ;
+# qbar_window=("ewma", hQ, hN) -> the same with a half-life hQ for Qbar_t and hN for Nbar_t ;
+# qbar_window="calibrated" -> half-lives (hQ, hN) calibrated per basket and per model (calibrate_half_lives) :
+# (a, g, b) estimated with a common half-life of 1 year, then the pair (hQ, hN) of a grid minimising the RMSE of the
+# forecasts against the realised correlation over the estimation sample (pooled over the horizons), then (a, g, b)
+# re-estimated by maximum likelihood with these half-lives. In-sample on the whole history ; out-of-sample the
+# calibration is redone at every re-estimation on the past only (backtest).
 # Forecast of the correlation over [t, t + H) (Engle-Sheppard 2001) :
 #     E_t[R_{t+h}] = Rbar + phi^(h-1) (R_t - Rbar),  phi = a + b + g / 2,  Rbar = corr(Qbar) (corr(Qbar_t) if rolling),
 # averaged over h = 1..H : Rbar + w(H) (R_t - Rbar), w(H) = (1 - phi^H) / (H (1 - phi)).
@@ -115,31 +121,51 @@ def targets(Z):
     return (Z[..., a] * Z[..., b]).mean(axis=-2), (Nn[..., a] * Nn[..., b]).mean(axis=-2)
 
 
-def ewma_lambda(window):
-    """ Decay of exponentially weighted targets window = ("ewma", half-life in days), None for a flat window. """
-    return 0.5 ** (1 / window[1]) if isinstance(window, tuple) else None
+CALIBRATED = "calibrated"                                                  # qbar_window : half-lives calibrated
+HALF_LIVES = (21, 42, 63, 126, 189, 252, 378, 504, 756, 1008, 1512, 2520)  # grid of calibrate_half_lives (days)
+H0_CALIBRATION = 252                                                       # common half-life of the first fit
+
+
+def half_lives(window):
+    """ (hQ, hN) of exponentially weighted targets ("ewma", h) or ("ewma", hQ, hN), None for a flat window. """
+    if not isinstance(window, tuple):
+        return None
+    return (window[1], window[1]) if len(window) == 2 else (window[1], window[2])
+
+
+def ewma_lambdas(window):
+    """ Decays (lambda_Q, lambda_N) of exponentially weighted targets, None for a flat window. """
+    h = half_lives(window)
+    return None if h is None else (0.5 ** (1 / h[0]), 0.5 ** (1 / h[1]))
 
 
 def target_label(window):
-    """ Short name of the targets : "fixed", "rolling <L>d" or "EWMA hl <h>d". """
+    """ Short name of the targets : "fixed", "rolling <L>d", "EWMA hl <h>d", "EWMA hl Q <hQ>d N <hN>d" or
+    "calibrated half-lives". """
     if window is None:
         return "fixed"
-    return f"EWMA hl {window[1]}d" if isinstance(window, tuple) else f"rolling {window}d"
+    if window == CALIBRATED:
+        return "calibrated half-lives"
+    h = half_lives(window)
+    if h is None:
+        return f"rolling {window}d"
+    return f"EWMA hl {h[0]}d" if h[0] == h[1] else f"EWMA hl Q {h[0]}d N {h[1]}d"
 
 
 def target_path(Z, window, burn_in=BURN_IN):
     """ Moving targets Qbar_t, Nbar_t (..., T + 1, K), the targets used by Q_t (built on z up to t - 1) :
     window = L : means of z z' and n n' over [max(0, t - L), t) ;
     window = ("ewma", h) : means over [0, t) with weights lambda^(t - 1 - u) normalised to 1, lambda = 2^(-1/h) ;
+    window = ("ewma", hQ, hN) : the same with half-life hQ for Qbar_t and hN for Nbar_t ;
     for t < burn_in the mean over [0, burn_in). """
     a, b, _, _ = ew._entries(Z.shape[-1])
     Nn = np.minimum(Z, 0)
     T = Z.shape[-2]
     t = np.arange(T + 1)
-    lam = ewma_lambda(window)
+    lams = ewma_lambdas(window) or (None, None)
     early = t < burn_in
     out = []
-    for prods in (Z[..., a] * Z[..., b], Nn[..., a] * Nn[..., b]):
+    for prods, lam in zip((Z[..., a] * Z[..., b], Nn[..., a] * Nn[..., b]), lams):
         c = cc._cumsum0(prods)
         burn = c[..., burn_in, :] / burn_in
         if lam is None:
@@ -297,20 +323,79 @@ def forecast_correlation(rho_s, fit, H, Qbar=None):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# Separate half-lives of Qbar_t and Nbar_t : calibration
+# ----------------------------------------------------------------------------------------------------------------------
+
+def calibrate_half_lives(Z, fit, sums, horizons, n_obs=None, grid=HALF_LIVES, step=21, start=252, min_windows=3):
+    """ Half-lives (hQ, hN) of the exponentially weighted targets minimising the RMSE of the forecasts against the
+    realised correlation over the first n_obs days, (a, g, b) of `fit` held fixed. Windows [s, s + H) with
+    s = start, start + step, ... and s + H <= n_obs (no look-ahead beyond n_obs) ; horizons with fewer than
+    min_windows windows are dropped ; loss = mean over the horizons of the mean squared error over the windows and
+    the pairs. hN is only calibrated when g > 0 (otherwise hN = hQ). Pairs violating the ADCC stationarity
+    condition along the target path are excluded. Returns ((hQ, hN), loss grid as a DataFrame hQ x hN). """
+    n_obs = len(Z) if n_obs is None else n_obs
+    Zc = Z[:n_obs]
+    a, g, b = fit["a"], fit["g"], fit["b"]
+    N = Z.shape[-1]
+    win = {}
+    for H in horizons:
+        st = np.arange(start, n_obs - H + 1, step)
+        if len(st) >= min_windows:
+            win[H] = (st, sums.corr(st, st + H))
+    if not win:
+        raise ValueError("no calibration window : n_obs too small")
+    asym = g > 1e-8
+    Qp = {h: target_path(Zc, ("ewma", h))[0] for h in grid}
+    Np = {h: target_path(Zc, ("ewma", h))[1] for h in grid} if asym else None
+    loss = pd.DataFrame(np.nan, index=pd.Index(grid, name="hQ"), columns=pd.Index(grid if asym else ["= hQ"],
+                                                                                   name="hN"))
+    for hq in grid:
+        for hn in (grid if asym else [hq]):
+            Nb = Np[hn] if asym else Qp[hq]
+            if asym and not _stationary_path(a, g, b, Qp[hq], Nb, N):
+                continue
+            rho = adcc_path(Zc, a, g, b, Qp[hq], Nb)
+            mse = [np.mean((forecast_correlation(rho[st], fit, H, Qp[hq][st]) - real) ** 2)
+                   for H, (st, real) in win.items()]
+            loss.loc[hq, hn if asym else "= hQ"] = np.mean(mse)
+    if loss.isna().all().all():
+        return (H0_CALIBRATION, H0_CALIBRATION), loss
+    hq, hn = loss.stack().idxmin()
+    return (int(hq), int(hn) if asym else int(hq)), loss
+
+
+def fit_dependence(E, spec, sums, horizons, n_obs=None, x0=None, window=None):
+    """ (A)DCC fit of a model (fit_adcc) ; with window = CALIBRATED : first fit with a common half-life
+    H0_CALIBRATION, calibration of (hQ, hN) on the first n_obs days (calibrate_half_lives), then maximum likelihood
+    of (a, g, b[, nu]) with these half-lives ; the loss grid is kept in fit["calibration"]. """
+    asym, copula = spec["asym"], spec["copula"]
+    if window != CALIBRATED:
+        return fit_adcc(E, asym, copula, n_obs, x0, window)
+    n_ref = len(E) if n_obs is None else n_obs
+    f0 = fit_adcc(E, asym, copula, n_obs, x0, ("ewma", H0_CALIBRATION))
+    (hq, hn), loss = calibrate_half_lives(model_shocks(E, f0, copula, n_ref), f0, sums, horizons, n_ref)
+    f = fit_adcc(E, asym, copula, n_obs, f0["x"], ("ewma", hq, hn))
+    f["calibration"] = loss
+    return f
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # Forecasts of one model on one basket
 # ----------------------------------------------------------------------------------------------------------------------
 
 def model_forecasts(r, spec, horizons, step=21, min_history=504, refit=REFIT, qbar_window=None):
     """ In- and out-of-sample forecasts of one model at the window starts s = min_history, + step, ... (targets :
-    see fit_adcc) :
+    see fit_adcc ; qbar_window = CALIBRATED : half-lives calibrated in-sample on the whole history and, out-of-sample,
+    at every re-estimation on the past only, see fit_dependence) :
     {"is": {H: (K, P)}, "oos": {H: (K, P)}, "fit": in-sample fit, "marginals": in-sample marginal parameters and
     log-likelihoods, "oos_params": parameters at each re-estimation date}. """
     T = len(r)
     starts = np.arange(min_history, T, step)
     copula = spec["copula"]
+    sums = cc._Sums(100 * r.values)                                        # realised correlations (calibration)
     # in-sample
     mp, E, _, mll = fit_marginals(r, spec["vol"])
-    fit = fit_adcc(E, spec["asym"], copula, window=qbar_window)
+    fit = fit_dependence(E, spec, sums, horizons, window=qbar_window)
     Z = model_shocks(E, fit, copula, T)
     Qp, Np = fit_targets(Z, fit)
     rho = adcc_path(Z, fit["a"], fit["g"], fit["b"], Qp, Np)
@@ -322,7 +407,7 @@ def model_forecasts(r, spec, horizons, step=21, min_history=504, refit=REFIT, qb
     rho_oos, fits, x0 = {}, [], None
     for tau in range(min_history, T, refit):
         _, E_t, _, _ = fit_marginals(r, spec["vol"], last_obs=tau)
-        f = fit_adcc(E_t, spec["asym"], copula, n_obs=tau, x0=x0, window=qbar_window)
+        f = fit_dependence(E_t, spec, sums, horizons, n_obs=tau, x0=x0, window=qbar_window)
         x0 = f["x"]
         Z_t = model_shocks(E_t, f, copula, tau)
         Qp_t, Np_t = fit_targets(Z_t, f)
@@ -330,7 +415,9 @@ def model_forecasts(r, spec, horizons, step=21, min_history=504, refit=REFIT, qb
         block = starts[(starts >= tau) & (starts < tau + refit)]
         for s in block:
             rho_oos[s] = (rho_t[s], f, None if qbar_window is None else Qp_t[s])
-        fits.append({"date": r.index[tau], "a": f["a"], "g": f["g"], "b": f["b"], "nu": f["nu"], "phi": f["phi"]})
+        hl = half_lives(f["window"]) or (None, None)
+        fits.append({"date": r.index[tau], "a": f["a"], "g": f["g"], "b": f["b"], "nu": f["nu"], "phi": f["phi"],
+                     "hQ": hl[0], "hN": hl[1]})
     for H in horizons:
         s = starts[starts + H <= T]
         out["oos"][H] = np.array([forecast_correlation(rho_oos[k][0], rho_oos[k][1], H, rho_oos[k][2]) for k in s])
@@ -356,7 +443,7 @@ def simulate_model(fit, spec, E, sigma, mu, n_sims, rng):
     copula, a, g, b = spec["copula"], fit["a"], fit["g"], fit["b"]
     Qbar, Nbar = fit["Qbar"], fit["Nbar"]
     window = fit.get("window")
-    lam = ewma_lambda(window)
+    lams = ewma_lambdas(window)
     Z_obs = model_shocks(E, fit, copula, T)
     Qp_obs, Np_obs = fit_targets(Z_obs, fit)
     if copula is None:                                                     # whitened innovations
@@ -374,7 +461,7 @@ def simulate_model(fit, spec, E, sigma, mu, n_sims, rng):
         Qm, Nm = _matrix(Qp_obs[0], N), _matrix(Np_obs[0], N)
         Zs, Qp_sim = np.empty((n_sims, T, N)), np.empty((n_sims, T, len(ia)))
         Sq, Sn = np.zeros((n_sims, N, N)), np.zeros((n_sims, N, N))   # (weighted) rolling sums of z z', n n'
-        Wsum = 0.0                                                         # sum of the weights (EWMA)
+        Wq = Wn = 0.0                                                      # sums of the weights (EWMA)
     const = (1 - a - b) * Qm - g * Nm
     Q = np.broadcast_to(Qm, (n_sims, N, N)).copy()
     X, rho = np.empty((n_sims, T, N)), np.empty((n_sims, T, len(i)))
@@ -388,21 +475,21 @@ def simulate_model(fit, spec, E, sigma, mu, n_sims, rng):
         n = np.minimum(z, 0)
         if window is not None:
             Qp_sim[:, t] = Qm[..., ia, ib]                                 # target used by Q_t
-            if lam is not None:                                            # EWMA : decay, then add day t
-                Sq *= lam
-                Sn *= lam
-                Wsum = lam * Wsum + 1.0
+            if lams is not None:                                           # EWMA : decay, then add day t
+                Sq *= lams[0]
+                Sn *= lams[1]
+                Wq, Wn = lams[0] * Wq + 1.0, lams[1] * Wn + 1.0
             Zs[:, t] = z
             Sq += z[:, :, None] * z[:, None, :]
             Sn += n[:, :, None] * n[:, None, :]
-            if lam is None and t >= window:
+            if lams is None and t >= window:
                 zo = Zs[:, t - window]
                 no = np.minimum(zo, 0)
                 Sq -= zo[:, :, None] * zo[:, None, :]
                 Sn -= no[:, :, None] * no[:, None, :]
             if t + 1 >= BURN_IN:                                           # target of Q_{t+1}, days up to t
-                m = Wsum if lam is not None else min(t + 1, window)
-                Qm, Nm = Sq / m, Sn / m
+                mq, mn = (Wq, Wn) if lams is not None else (min(t + 1, window),) * 2
+                Qm, Nm = Sq / mq, Sn / mn
             const = (1 - a - b) * Qm - g * Nm
             if g > 0:                                                      # keep the intercept positive definite
                 const = _pd_floor(const)
@@ -515,12 +602,15 @@ def analyse_basket(r, models=MODELS, horizons=HORIZONS, step=21, min_history=504
     lr = pd.DataFrame(lr, index=["LR", "df", "p-value"]).T
 
     params = pd.DataFrame({n: {k: fcs[n]["fit"][k] for k in ("a", "g", "b", "nu", "phi", "loglik")} for n in names}).T
+    hl = {n: half_lives(fcs[n]["fit"]["window"]) or (np.nan, np.nan) for n in names}
+    params["hQ"], params["hN"] = [hl[n][0] for n in names], [hl[n][1] for n in names]
     params["half-life (days)"] = np.log(0.5) / np.log(params["phi"].astype(float))
     gjr = fcs["DCC-GJR"]["marginals"]
     mc = pd.concat({n: mc_test(r, models[n], fcs[n], horizons, n_sims, step, min_history, seed) for n in names},
                    names=["model"]).reset_index(level=0)
     return {"table": pd.DataFrame(rows), "lr": lr, "params": params, "gjr": gjr, "mc": mc,
             "oos_params": {n: fcs[n]["oos_params"] for n in names},
+            "calibration": {n: fcs[n]["fit"].get("calibration") for n in names},
             "forecasts": saved, "starts": r.index[np.arange(min_history, len(r), step)]}
 
 
